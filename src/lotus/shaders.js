@@ -9,6 +9,7 @@
 
 export function compileProgram(targetGl, vSrc, fSrc) {
   const prog = targetGl.createProgram();
+  const attached = [];
   for (const [src, type] of [
     [vSrc, targetGl.VERTEX_SHADER],
     [fSrc, targetGl.FRAGMENT_SHADER],
@@ -17,33 +18,33 @@ export function compileProgram(targetGl, vSrc, fSrc) {
     targetGl.shaderSource(sh, src);
     targetGl.compileShader(sh);
     if (!targetGl.getShaderParameter(sh, targetGl.COMPILE_STATUS)) {
-      throw new Error(targetGl.getShaderInfoLog(sh) || "Shader compile error");
+      const log = targetGl.getShaderInfoLog(sh) || "Shader compile error";
+      targetGl.deleteShader(sh);
+      throw new Error(log);
     }
     targetGl.attachShader(prog, sh);
+    attached.push(sh);
   }
   targetGl.linkProgram(prog);
+  for (const sh of attached) targetGl.deleteShader(sh);
   if (!targetGl.getProgramParameter(prog, targetGl.LINK_STATUS)) {
     throw new Error(targetGl.getProgramInfoLog(prog) || "Program link error");
   }
   return prog;
 }
 
-export const BG_VERT = `attribute vec2 pos;
-varying vec2 uv;
+export const BG_VERT = `#version 300 es
+in vec2 pos;
+out vec2 uv;
 void main() {
   gl_Position = vec4(pos, 0.0, 1.0);
   uv = pos;
 }`;
 
-export const BG_FRAG = `precision highp float;
-varying vec2 uv;
-uniform float uTime;
-uniform float uAspect;
-uniform float uFocal;
-uniform mat3 uViewMat;
-uniform vec2 uAim;
-uniform float uSettle;
-uniform float uSkyFade;
+export const STAR_BAKE_FRAG = `#version 300 es
+precision highp float;
+in vec2 uv;
+out vec4 fragColor;
 
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -51,7 +52,7 @@ float hash21(vec2 p) {
   return fract(p.x * p.y);
 }
 
-float starLayer360(float azNorm, float el, float cols, float threshold, float coreK, float sparkleWeight, float phaseShift) {
+float starLayer360Static(float azNorm, float el, float cols, float threshold, float coreK, float sparkleWeight, float phaseShift) {
   float uCell = azNorm * cols;
   float vCell = el * (cols / 6.2831853) * 1.15;
   vec2 grid = vec2(uCell, vCell);
@@ -67,15 +68,36 @@ float starLayer360(float azNorm, float el, float cols, float threshold, float co
   float dist = sqrt(d2);
   float cellWin = smoothstep(0.34, 0.08, dist);
   if (cellWin <= 0.001) return 0.0;
-  float twinkle = 0.54 + 0.46 * sin(uTime * (1.15 + rVec.y * 2.1) + rVec.x * 28.0);
   float core = exp(-d2 * coreK);
   float halo = exp(-d2 * 28.0) * 0.24;
   float crossRays = sparkleWeight > 0.01
     ? (exp(-abs(fp.x) * 82.0 - abs(fp.y) * 20.0) + exp(-abs(fp.y) * 82.0 - abs(fp.x) * 20.0)) * (sparkleWeight * 0.48)
     : 0.0;
   float starVal = (core + halo + crossRays) * cellWin;
-  return starVal * twinkle * (0.65 + 0.50 * rVec.x);
+  return starVal * (0.65 + 0.50 * rVec.x);
 }
+
+void main() {
+  float azNorm = uv.x * 0.5 + 0.5;
+  float el = mix(-0.25, 1.5707963, uv.y * 0.5 + 0.5);
+  float s1 = starLayer360Static(azNorm, el, 96.0, 0.88, 165.0, 0.0, 0.0) * 0.58;
+  float s2 = starLayer360Static(azNorm, el, 48.0, 0.87, 110.0, 0.0, 19.3) * 0.76;
+  float s3 = starLayer360Static(azNorm, el, 24.0, 0.88, 110.0, 1.0, 47.9) * 0.86;
+  fragColor = vec4(clamp(vec3(s1, s2, s3) * 0.5, 0.0, 1.0), 1.0);
+}`;
+
+export const BG_FRAG = `#version 300 es
+precision highp float;
+in vec2 uv;
+uniform float uTime;
+uniform float uAspect;
+uniform float uFocal;
+uniform mat3 uViewMat;
+uniform vec2 uAim;
+uniform float uSettle;
+uniform float uSkyFade;
+uniform sampler2D uStarTex;
+out vec4 fragColor;
 
 void main() {
   vec3 col = vec3(0.0);
@@ -87,7 +109,7 @@ void main() {
   float vWall = (0.04 + (ax * 0.44 + ax * ax * 0.44) * asym) * sillScale;
   float sillEdgeBase = mix(-0.45, vWall - 0.06, uSkyFade);
   if (uv.y < sillEdgeBase - 0.16) {
-    gl_FragColor = vec4(vec3(0.010, 0.012, 0.010) * (uSkyFade * 0.85), 1.0);
+    fragColor = vec4(vec3(0.010, 0.012, 0.010) * (uSkyFade * 0.85), 1.0);
     return;
   }
 
@@ -99,7 +121,7 @@ void main() {
     dot(uViewMat[2], rayView)
   ));
   if (uSkyFade < 0.001 && rayWorld.y <= -0.219) {
-    gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    fragColor = vec4(0.0, 0.0, 0.0, 1.0);
     return;
   }
   float az = atan(rayWorld.x, rayWorld.z);
@@ -113,7 +135,7 @@ void main() {
     col = mix(col, vec3(0.010, 0.012, 0.010), sillMask * 0.85);
   }
 
-  // 360-degree seamless twilight aurora ribbons & twinkling spherical stars
+  // 360-degree seamless twilight aurora ribbons & cached spherical starfield with per-layer twinkle
   float skyMask = smoothstep(sillEdge - 0.04, sillEdge + 0.14, uv.y) * smoothstep(-0.22, 0.04, el);
   if (skyMask > 0.004) {
     float curveP = 0.24 + 0.08 * sin(az * 2.0 + 0.4 + uTime * 0.05)
@@ -144,21 +166,24 @@ void main() {
     col += pinkCol * (curtainP * shimmerP * topFade * skyMask) * 0.165;
     col += blueCol * (curtainB * shimmerB * topFade * skyMask) * 0.145;
 
-    float s1 = starLayer360(azNorm, el, 96.0, 0.88, 165.0, 0.0, 0.0) * 0.58;
-    float s2 = starLayer360(azNorm, el, 48.0, 0.87, 110.0, 0.0, 19.3) * 0.76;
-    float s3 = starLayer360(azNorm, el, 24.0, 0.88, 110.0, 1.0, 47.9) * 0.86;
-    vec3 starCol = vec3(1.0, 0.97, 1.0) * (s1 + s3) + vec3(1.0, 0.84, 0.93) * s2;
+    vec2 starUv = vec2(azNorm, clamp((el + 0.25) / 1.8207963, 0.0, 1.0));
+    vec3 st = texture(uStarTex, starUv).rgb * 2.0;
+    float tw1 = 0.56 + 0.44 * sin(uTime * 1.55 + az * 13.0 + el * 19.0);
+    float tw2 = 0.56 + 0.44 * sin(uTime * 2.05 - az * 9.0 + el * 15.0);
+    float tw3 = 0.54 + 0.46 * sin(uTime * 2.45 + az * 7.0 - el * 11.0);
+    vec3 starCol = vec3(1.0, 0.97, 1.0) * (st.r * tw1 + st.b * tw3) + vec3(1.0, 0.84, 0.93) * (st.g * tw2);
     col += starCol * skyMask;
   }
 
   float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
   col += (grain - 0.5) * 0.006 * step(0.01, col.r + col.g + col.b);
-  gl_FragColor = vec4(col, 1.0);
+  fragColor = vec4(col, 1.0);
 }`;
 
-export const SAKURA_VERT = `precision highp float;
-attribute vec4 aPetalUV;   // x: u (0..1), y: v (-1..1), z: ringNorm, w: petalAz
-attribute vec4 aPetalDim;  // x: len, y: maxW, z: seed, w: ringIndex
+export const SAKURA_VERT = `#version 300 es
+precision highp float;
+in vec4 aPetalUV;   // x: u (0..1), y: v (-1..1), z: ringNorm, w: petalAz
+in vec4 aPetalDim;  // x: len, y: maxW, z: seed, w: ringIndex
 
 uniform vec3 uCamPos;
 uniform mat3 uViewMat;
@@ -167,14 +192,14 @@ uniform vec4 uAction;      // x: time, y: bloom, z: diveMix, w: mouseActive
 uniform vec2 uState;       // x: settle, y: aspect
 uniform vec2 uAim;
 
-varying vec2 vUv;
-varying vec2 vNdc;
-varying float vDist;
-varying float vSide;
-varying float vRing;
-varying float vBloom;
-varying vec3 vNormal;
-varying vec3 vWorldPos;
+out vec2 vUv;
+out vec2 vNdc;
+out float vDist;
+out float vSide;
+out float vRing;
+out float vBloom;
+out vec3 vNormal;
+out vec3 vWorldPos;
 
 float lotusWidthClosed(float u) {
   float t = clamp(u, 0.0, 1.0);
@@ -290,24 +315,25 @@ void main() {
   vWorldPos = wPos;
 }`;
 
-export function getSakuraFrag() {
-  return `precision highp float;
-uniform float uSettle;
+export const SAKURA_FRAG = `#version 300 es
+precision highp float;
 uniform vec3 uCamPos;
 uniform vec4 uAction;
 uniform vec2 uState;
 uniform vec2 uAim;
 
-varying vec2 vUv;
-varying vec2 vNdc;
-varying float vDist;
-varying float vSide;
-varying float vRing;
-varying float vBloom;
-varying vec3 vNormal;
-varying vec3 vWorldPos;
+in vec2 vUv;
+in vec2 vNdc;
+in float vDist;
+in float vSide;
+in float vRing;
+in float vBloom;
+in vec3 vNormal;
+in vec3 vWorldPos;
+out vec4 fragColor;
 
 void main() {
+  float settle = uState.x;
   float u = vUv.x;
   float v = vUv.y;
   float d = vDist;
@@ -321,7 +347,7 @@ void main() {
   col = mix(col, mix(col * 1.05, edge, 0.16), vRing * 0.30);
 
   float veinWave = 0.5 + 0.5 * cos(v * 22.0);
-  float veinMask = smoothstep(0.14, 0.38, d) * (1.0 - smoothstep(0.76, 0.98, d)) * (1.0 - uSettle * 0.25);
+  float veinMask = smoothstep(0.14, 0.38, d) * (1.0 - smoothstep(0.76, 0.98, d)) * (1.0 - settle * 0.25);
   col *= 1.0 - veinWave * veinMask * 0.05;
 
   float ao = 0.65 + 0.35 * smoothstep(-0.35, 0.18, vSide);
@@ -339,26 +365,26 @@ void main() {
   float bounce = max(dot(n, normalize(vec3(0.25, -0.55, -0.45))), 0.0);
   vec3 lightTint = mix(vec3(0.76, 0.49, 0.59), vec3(1.08, 0.91, 0.96), shadeT);
   lightTint += vec3(0.14, 0.08, 0.10) * bounce;
-  lightTint = mix(lightTint, vec3(0.97, 0.81, 0.87), uSettle * 0.10);
+  lightTint = mix(lightTint, vec3(0.97, 0.81, 0.87), settle * 0.10);
   col *= lightTint;
 
   vec3 halfVec = normalize(lightDir + viewDir);
   float sss = pow(clamp(dot(-viewDir, lightDir) * 0.5 + 0.5, 0.0001, 1.0), 1.5) * (0.35 + 0.65 * d);
   float rim = pow(clamp(1.0 - max(dot(n, viewDir), 0.0), 0.0001, 1.0), 2.2);
-  float spec = pow(max(dot(n, halfVec), 0.0001), 16.0) * (1.0 - uSettle * 0.8);
+  float spec = pow(max(dot(n, halfVec), 0.0001), 16.0) * (1.0 - settle * 0.8);
   col += vec3(1.00, 0.46, 0.64) * exp(-d * 1.85) * (0.22 + 0.18 * vBloom);
   col += vec3(1.00, 0.56, 0.72) * sss * (0.18 + 0.15 * vBloom);
   col += vec3(1.00, 0.86, 0.90) * spec * 0.18;
 
-  float rimEdge = max(smoothstep(0.76, 0.99, abs(v)), smoothstep(0.80, 0.995, u)) * (1.0 - uSettle * 0.06);
-  col = mix(col, vec3(1.00, 0.77, 0.86), clamp(rimEdge * 0.42 + rim * 0.34 * (1.0 - uSettle * 0.12), 0.0, 0.54));
+  float rimEdge = max(smoothstep(0.76, 0.99, abs(v)), smoothstep(0.80, 0.995, u)) * (1.0 - settle * 0.06);
+  col = mix(col, vec3(1.00, 0.77, 0.86), clamp(rimEdge * 0.42 + rim * 0.34 * (1.0 - settle * 0.12), 0.0, 0.54));
   col += vec3(1.00, 0.56, 0.72) * (pow(rim, 2.0) * (0.24 + 0.16 * vBloom) + rimEdge * (0.16 + 0.12 * vBloom));
   float closedMask = 1.0 - smoothstep(0.0, 0.45, vBloom);
   col += vec3(1.00, 0.56, 0.76) * (pow(rim, 1.8) * 0.22 + rimEdge * 0.10) * closedMask;
 
   vec2 hDiff = vNdc - uAim;
   hDiff.x *= uState.y;
-  float hoverClos = exp(-dot(hDiff, hDiff) * 7.5) * uAction.w * (1.0 - uSettle * 0.72);
+  float hoverClos = exp(-dot(hDiff, hDiff) * 7.5) * uAction.w * (1.0 - settle * 0.72);
   col *= 1.0 + hoverClos * 0.14;
   col += vec3(1.00, 0.66, 0.78) * hoverClos * (0.10 + 0.06 * vBloom + 0.04 * d);
 
@@ -368,15 +394,15 @@ void main() {
   col.g = min(col.g, col.r * 0.785);
   col.b = min(col.b, min(col.r * 0.87, col.g + 0.098));
 
-  float veilSoft = smoothstep(0.35, 1.0, uSettle);
+  float veilSoft = smoothstep(0.35, 1.0, settle);
   col *= mix(1.0, 0.98, veilSoft);
-  gl_FragColor = vec4(col, 1.0);
+  fragColor = vec4(col, 1.0);
 }`;
-}
 
-export const STAMEN_VERT = `precision highp float;
-attribute vec4 aPart;  // x: u (0..1), y: v (-1..1 or az), z: kind (0=dome, 1=fil, 2=calyx/stem, 3=sepal), w: ringOrSeed
-attribute vec4 aGeom;  // kind 0/2: base,r,h | kind 1: az,baseR,spanR,tipH | kind 3: az,len,maxW,0
+export const STAMEN_VERT = `#version 300 es
+precision highp float;
+in vec4 aPart;  // x: u (0..1), y: v (-1..1 or az), z: kind (0=dome, 1=fil, 2=calyx/stem, 3=sepal), w: ringOrSeed
+in vec4 aGeom;  // kind 0/2: base,r,h | kind 1: az,baseR,spanR,tipH | kind 3: az,len,maxW,0
 
 uniform vec3 uCamPos;
 uniform mat3 uViewMat;
@@ -385,11 +411,11 @@ uniform vec4 uAction;  // x: time, y: bloom, z: diveMix, w: mouseActive
 uniform vec2 uState;   // x: settle, y: aspect
 uniform vec2 uAim;
 
-varying vec4 vMeta;    // x: u, y: v, z: kind, w: reveal
-varying vec2 vNdc;
-varying float vRing;
-varying vec3 vNormal;
-varying vec3 vWorldPos;
+out vec4 vMeta;    // x: u, y: v, z: kind, w: reveal
+out vec2 vNdc;
+out float vRing;
+out vec3 vNormal;
+out vec3 vWorldPos;
 
 vec3 evalFilCenter(float u, float az, float baseR, float spanR, float tipH, float rNorm, float t, float bloomOpen) {
   float sway = sin(t * 1.15 + az * 3.0 + rNorm * 2.1) * (0.04 * u * u);
@@ -528,20 +554,22 @@ void main() {
   vWorldPos = wPos;
 }`;
 
-export const STAMEN_FRAG = `precision highp float;
-uniform float uSettle;
+export const STAMEN_FRAG = `#version 300 es
+precision highp float;
 uniform vec3 uCamPos;
 uniform vec4 uAction;
 uniform vec2 uState;
 uniform vec2 uAim;
 
-varying vec4 vMeta;
-varying vec2 vNdc;
-varying float vRing;
-varying vec3 vNormal;
-varying vec3 vWorldPos;
+in vec4 vMeta;
+in vec2 vNdc;
+in float vRing;
+in vec3 vNormal;
+in vec3 vWorldPos;
+out vec4 fragColor;
 
 void main() {
+  float settle = uState.x;
   float reveal = vMeta.w;
   if (reveal < 0.004) discard;
   float u = vMeta.x;
@@ -550,7 +578,7 @@ void main() {
 
   vec2 hDiff = vNdc - uAim;
   hDiff.x *= uState.y;
-  float hoverGlow = exp(-dot(hDiff, hDiff) * 7.5) * uAction.w * (1.0 - uSettle * 0.55);
+  float hoverGlow = exp(-dot(hDiff, hDiff) * 7.5) * uAction.w * (1.0 - settle * 0.55);
 
   vec3 n = normalize(vNormal);
   if (!gl_FrontFacing) n = -n;
@@ -573,7 +601,7 @@ void main() {
     vec3 rimCol = vec3(0.94, 0.52, 0.62);
     col = mix(midCol, crownCol, centerFade);
     col = mix(col, rimCol, smoothstep(0.55, 1.0, u));
-    col = mix(col, vec3(0.80, 0.46, 0.30), seedPit * 0.22 * (1.0 - uSettle * 0.45));
+    col = mix(col, vec3(0.80, 0.46, 0.30), seedPit * 0.22 * (1.0 - settle * 0.45));
     col *= mix(0.76, 1.12, clamp(wrap * 0.65 + diff * 0.35, 0.0, 1.0));
     col += vec3(0.26, 0.14, 0.12) * bounce;
     col += vec3(1.0, 0.78, 0.24) * (0.22 + 0.20 * centerFade);
@@ -608,13 +636,14 @@ void main() {
 
   col += vec3(1.0, 0.82, 0.42) * hoverGlow * 0.16;
   col = (col / (vec3(1.0) + col * 0.22)) * 1.10;
-  col *= mix(1.0, 0.94, smoothstep(0.35, 1.0, uSettle));
+  col *= mix(1.0, 0.94, smoothstep(0.35, 1.0, settle));
   col = clamp(col, 0.0, 1.0);
-  gl_FragColor = vec4(col * reveal, reveal);
+  fragColor = vec4(col * reveal, reveal);
 }`;
 
-export const GLOW_VERT = `precision highp float;
-attribute vec2 aQuad;
+export const GLOW_VERT = `#version 300 es
+precision highp float;
+in vec2 aQuad;
 uniform vec3 uCamPos;
 uniform mat3 uViewMat;
 uniform vec4 uLens;
@@ -622,7 +651,7 @@ uniform vec2 uAim;
 uniform float uSettle;
 uniform vec4 uGlowCenter; // xyz: world center, w: world radius
 
-varying vec2 vQuad;
+out vec2 vQuad;
 
 void main() {
   vec3 view = uViewMat * (uGlowCenter.xyz - uCamPos);
@@ -636,11 +665,13 @@ void main() {
   vQuad = aQuad;
 }`;
 
-export const GLOW_FRAG = `precision highp float;
+export const GLOW_FRAG = `#version 300 es
+precision highp float;
 uniform vec4 uGlowColorA; // rgb: inner col, a: opacity
 uniform vec4 uGlowColorB; // rgb: outer col, a: sharpness
 
-varying vec2 vQuad;
+in vec2 vQuad;
+out vec4 fragColor;
 
 void main() {
   float r2 = dot(vQuad, vQuad);
@@ -650,31 +681,32 @@ void main() {
   float outer = exp(-r2 * 3.4);
   vec3 col = mix(uGlowColorB.rgb, uGlowColorA.rgb, clamp(inner * 1.15, 0.0, 1.0));
   float a = (outer * 0.52 + inner * 0.48) * edgeFade * uGlowColorA.a;
-  gl_FragColor = vec4(col * a, a);
+  fragColor = vec4(col * a, a);
 }`;
 
-export const PV_VERT = `precision highp float;
-attribute vec4 aBase;
-attribute vec4 aStyle;
-attribute vec4 aExtra;
-attribute vec2 aCorner;
+export const PV_VERT = `#version 300 es
+precision highp float;
+precision highp int;
+in vec2 aCorner;
+in uint aParticleId;
 
+uniform highp sampler2D uParticleTex;
 uniform vec3 uCamPos;
 uniform mat3 uViewMat;
 uniform vec4 uLens;
 uniform vec4 uAction;   // x: time, y: bloom, z: flyMix, w: mouseActive
-uniform vec3 uState;    // x: settle, y: aspect, z: diveMix
+uniform vec2 uState;    // x: settle, y: diveMix
 uniform vec2 uClose;    // x: closeTossTime (sec), y: closeTossAmp (0..1)
 uniform vec2 uAim;
 uniform vec2 uOverlay;
 uniform float uTilePx;
 
-varying vec4 vBot;
-varying vec4 vColor;
-varying vec2 vQuad;
-varying vec2 vRotCS;
-varying vec2 vDepthFx;
-varying vec4 vTileInfo;
+out vec4 vBot;
+out vec4 vColor;
+out vec2 vQuad;
+out vec2 vRotCS;
+out vec2 vDepthFx;
+out vec4 vTileInfo;
 
 float smoother5(float e0, float e1, float x) {
   float u = clamp((x - e0) / max(0.0001, e1 - e0), 0.0, 1.0);
@@ -706,6 +738,13 @@ vec3 evalLanderPetalSurf(
 }
 
 void main() {
+  int pid = int(aParticleId);
+  int pRow = pid >> 8;
+  int pCol = (pid & 255) * 3;
+  vec4 aBase = texelFetch(uParticleTex, ivec2(pCol, pRow), 0);
+  vec4 aStyle = texelFetch(uParticleTex, ivec2(pCol + 1, pRow), 0);
+  vec4 aExtra = texelFetch(uParticleTex, ivec2(pCol + 2, pRow), 0);
+
   float t = uAction.x;
   float bloom = uAction.y;
   float fly = uAction.z;
@@ -736,7 +775,7 @@ void main() {
   vec3 landNormal = vec3(0.0, 1.0, 0.0);
   float closeHang = 0.0;
 
-  float dive = uState.z;
+  float dive = uState.y;
   if (isHeart > 0.5) {
     float bloomLift = smoothstep(0.0, 1.0, bloom) * 2.10;
     float heartScale = 1.0 + bloom * 0.40 + settle * 0.08;
@@ -1019,24 +1058,17 @@ void main() {
   vTileInfo = vec4(tileCol, tileRow, isBlue, tileLod);
 }`;
 
-export function getPvFrag(hasTexLod) {
-  return `${hasTexLod ? "#extension GL_EXT_shader_texture_lod : enable\n#define HAS_TEX_LOD 1\n" : "#define HAS_TEX_LOD 0\n"}precision highp float;
+export const PV_FRAG = `#version 300 es
+precision highp float;
 uniform sampler2D uImage;
 uniform float uTilePx;
-varying vec4 vBot;
-varying vec4 vColor;
-varying vec2 vQuad;
-varying vec2 vRotCS;
-varying vec2 vDepthFx;
-varying vec4 vTileInfo;
-
-vec4 sampleAtlas(vec2 loc, float lod) {
-#if HAS_TEX_LOD
-  return texture2DLodEXT(uImage, loc, lod);
-#else
-  return texture2D(uImage, loc);
-#endif
-}
+in vec4 vBot;
+in vec4 vColor;
+in vec2 vQuad;
+in vec2 vRotCS;
+in vec2 vDepthFx;
+in vec4 vTileInfo;
+out vec4 fragColor;
 
 void main() {
   vec2 q = vQuad;
@@ -1047,13 +1079,14 @@ void main() {
     float a = clamp((core + 0.46 * aura) * vColor.w, 0.0, 1.0);
     if (a < 0.008) discard;
     vec3 fireCol = mix(vec3(1.0, 0.74, 0.85), vec3(1.0, 0.97, 0.88), core);
-    gl_FragColor = vec4(fireCol * a, a);
+    fragColor = vec4(fireCol * a, a);
     return;
   }
 
   if (vColor.z > 0.5) {
     float a = exp(-q2 * 26.0) * (0.12 + vBot.z * 0.32) * vColor.w;
-    gl_FragColor = vec4(vec3(0.98, 0.84, 0.91) * a, a);
+    if (a < 0.004) discard;
+    fragColor = vec4(vec3(0.98, 0.84, 0.91) * a, a);
     return;
   }
 
@@ -1070,11 +1103,11 @@ void main() {
   float blurMix = smoothstep(0.22, 0.62, vBot.y);
   vec4 texel;
   if (blurMix <= 0.004) {
-    texel = sampleAtlas(loc, vTileInfo.w);
+    texel = textureLod(uImage, loc, vTileInfo.w);
   } else if (blurMix >= 0.996) {
-    texel = sampleAtlas(loc + vec2(0.0, 0.5), vTileInfo.w);
+    texel = textureLod(uImage, loc + vec2(0.0, 0.5), vTileInfo.w);
   } else {
-    texel = mix(sampleAtlas(loc, vTileInfo.w), sampleAtlas(loc + vec2(0.0, 0.5), vTileInfo.w), blurMix);
+    texel = mix(textureLod(uImage, loc, vTileInfo.w), textureLod(uImage, loc + vec2(0.0, 0.5), vTileInfo.w), blurMix);
   }
 
   float isFlower = step(15.9, vBot.x) * (1.0 - step(31.5, vBot.x));
@@ -1112,6 +1145,5 @@ void main() {
   }
   vec3 pastelAuraCol = mix(vec3(1.00, 0.54, 0.78), vec3(0.50, 0.80, 1.00), isBlue);
   float auraLift = haloAura * (1.0 - texel.a * 0.72) * (0.10 + vColor.y * 0.07) * clamp(vColor.x, 0.35, 1.15) * (1.0 - vDepthFx.x);
-  gl_FragColor = vec4((rgb + pastelAuraCol * auraLift) * vColor.w, texel.a * vColor.w);
+  fragColor = vec4((rgb + pastelAuraCol * auraLift) * vColor.w, texel.a * vColor.w);
 }`;
-}

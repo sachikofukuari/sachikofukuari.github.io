@@ -20,7 +20,7 @@ function copyStaticImagesPlugin() {
         recursive: true,
         filter: (src) => {
           const name = basename(src);
-          return name !== ".gitkeep" && name !== ".DS_Store";
+          return name !== ".gitkeep" && name !== ".DS_Store" && name !== "botanical-atlas.webp";
         },
       });
     },

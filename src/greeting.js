@@ -11,7 +11,6 @@ export function createGreetingController({
   isPageInactive,
 }) {
   const greetingChars = [];
-  const greetingLineEls = [];
   const activeWriteAnims = [];
   let cueTimer = 0;
   let writeDoneTimer = 0;
@@ -51,7 +50,6 @@ export function createGreetingController({
     introGreeting.setAttribute("aria-label", lines.join(" "));
     introGreeting.textContent = "";
     greetingChars.length = 0;
-    greetingLineEls.length = 0;
     charsMeasured = false;
 
     for (const lineStr of lines) {
@@ -85,7 +83,6 @@ export function createGreetingController({
         }
       }
       introGreeting.appendChild(lineEl);
-      greetingLineEls.push(lineEl);
     }
   }
 
@@ -115,7 +112,6 @@ export function createGreetingController({
     }
     if (!introGreeting) return;
     introGreeting.classList.remove("is-writing");
-    introGreeting.style.removeProperty("--wx");
   }
 
   function measureChars() {
@@ -368,7 +364,7 @@ export function createGreetingController({
       },
       { passive: true }
     );
-    window.addEventListener("pointerleave", resetMotion, { passive: true });
+    document.documentElement.addEventListener("pointerleave", resetMotion, { passive: true });
     reducedMotionMQ.addEventListener("change", resetMotion);
   }
 

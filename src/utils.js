@@ -1,13 +1,11 @@
 const VALID_TABS = new Set(["home", "tools", "works", "contact"]);
-const TAB_ALIASES = { uses: "tools", card: "contact" };
 
 const CSS_HEX_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 const CSS_FN_RE = /^(?:rgb|hsl)a?\(\s*[\d.%+\-\s,/]+\)$/i;
 
 export function normalizeTab(raw) {
   const key = String(raw || "").trim().toLowerCase();
-  const mapped = TAB_ALIASES[key] || key;
-  return VALID_TABS.has(mapped) ? mapped : null;
+  return VALID_TABS.has(key) ? key : null;
 }
 
 export function esc(str) {

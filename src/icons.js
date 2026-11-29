@@ -183,6 +183,8 @@ export function getGearIllustrationSvg(type) {
   return map[type] || map.palette;
 }
 
+let workCoverUid = 0;
+
 export function getWorkCoverSvg(seed) {
   const palettes = [
     ["#4f2136", "#a84e75", "#ffd1e5"],
@@ -193,16 +195,17 @@ export function getWorkCoverSvg(seed) {
   ];
   const safeSeed = Math.max(1, Math.min(999, Math.abs(Math.floor(Number(seed) || 1))));
   const p = palettes[(safeSeed - 1) % palettes.length];
+  const gradId = `wkG-${safeSeed}-${++workCoverUid}`;
   return `
     <svg viewBox="0 0 400 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
       <defs>
-        <linearGradient id="wkG-${safeSeed}" x1="0%" y1="0%" x2="100%" y2="100%">
+        <linearGradient id="${gradId}" x1="0%" y1="0%" x2="100%" y2="100%">
           <stop offset="0%" stop-color="${p[0]}"/>
           <stop offset="56%" stop-color="${p[1]}"/>
           <stop offset="100%" stop-color="${p[2]}"/>
         </linearGradient>
       </defs>
-      <rect width="400" height="180" fill="url(#wkG-${safeSeed})"/>
+      <rect width="400" height="180" fill="url(#${gradId})"/>
       <circle cx="315" cy="54" r="54" fill="#fff5fa" opacity="0.18"/>
       <circle cx="90" cy="135" r="70" fill="#fff5fa" opacity="0.1"/>
       <path d="M20,145 Q130,65 250,120 T390,78" fill="none" stroke="#fff7fb" stroke-width="1.6" opacity="0.4"/>

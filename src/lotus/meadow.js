@@ -19,7 +19,7 @@ import {
 const S = Math.sin;
 const C = Math.cos;
 
-function evalPetalOpenWorld(tier, u, v, az) {
+function evalPetalOpenWorld(tier, u, v) {
   const ringNorm = tier.ringNorm;
   const openTilt = 1.24 - ringNorm * 0.48 + 0.04 * (1 - ringNorm * 0.3);
   const along = u * tier.len * 0.92;
@@ -66,16 +66,16 @@ function createOpenLotusHitTester() {
       let hi = 0.96;
       for (let it = 0; it < 9; it++) {
         const mid = 0.5 * (lo + hi);
-        if (evalPetalOpenWorld(pet.tier, mid, 0, pet.az).rOpen < localR) lo = mid;
+        if (evalPetalOpenWorld(pet.tier, mid, 0).rOpen < localR) lo = mid;
         else hi = mid;
       }
       const u = 0.5 * (lo + hi);
-      const ev0 = evalPetalOpenWorld(pet.tier, u, 0, pet.az);
+      const ev0 = evalPetalOpenWorld(pet.tier, u, 0);
       if (Math.abs(ev0.rOpen - localR) > 0.14 || ev0.halfW < 0.04) continue;
       const v = localT / ev0.halfW;
       if (Math.abs(v) > 0.90) continue;
 
-      const ev1 = evalPetalOpenWorld(pet.tier, u, v, pet.az);
+      const ev1 = evalPetalOpenWorld(pet.tier, u, v);
       if (!best || ev1.yOpen > best.y) {
         best = { ringIdx: pet.tier.ringIdx, az: pet.az, u, v, y: ev1.yOpen };
       }
@@ -101,7 +101,7 @@ function createOpenLotusHitTester() {
   };
 }
 
-export async function buildMeadowData({ lowEnd, R, yieldSlice, useUint32 = true }) {
+export async function buildMeadowData({ lowEnd, R, yieldSlice }) {
   const particles = [];
   function pushParticle(x, y, z, size, tile, pSeed, light, role, e0, e1, e2, e3) {
     particles.push([x, y, z, size, tile, pSeed, light, role, e0, e1, e2, e3]);
@@ -588,7 +588,7 @@ export async function buildMeadowData({ lowEnd, R, yieldSlice, useUint32 = true 
 
   // 7. Assign literal 3D petal + stamen-dome landing targets for every wildflower directly beneath the open lotus
   await yieldSlice();
-  const maxParticles = useUint32 ? 65000 : 16380;
+  const maxParticles = 65000;
   let sourceParticles = particles;
   if (particles.length > maxParticles) {
     const coreList = [];
@@ -625,22 +625,16 @@ export async function buildMeadowData({ lowEnd, R, yieldSlice, useUint32 = true 
     pt[11] = 10.0 + hit.ringIdx * 100.0 + Math.round(uClamped * 50) + (vClamped * 0.45 + 0.5);
   }
 
-  // 8. Pack 4-Corner Billboard Quad VBO (stride 56 bytes) & O(N) 256-Bucket Camera-Depth Radix Sort Buffers
-  const CORNER_X = [-0.5, 0.5, -0.5, 0.5];
-  const CORNER_Y = [-0.5, -0.5, 0.5, 0.5];
-  const IndexArray = useUint32 ? Uint32Array : Uint16Array;
+  // 8. Pack Compact RGBA32F Particle Data Texture (3 texels/particle) & O(N) Frustum-Culled Radix Sort ID Buffers
+  const PARTICLES_PER_ROW = 256;
+  const texWidth = PARTICLES_PER_ROW * 3;
+  const texHeight = Math.max(1, Math.ceil(particleCount / PARTICLES_PER_ROW));
+  const particleTexData = new Float32Array(texWidth * texHeight * 4);
   const meadowIdxList = [];
   const coreIdxList = [];
-  const packed = new Float32Array(particleCount * 4 * 14);
   for (let i = 0; i < particleCount; i++) {
     const pt = sourceParticles[i];
-    const baseVert = i * 4;
-    for (let c = 0; c < 4; c++) {
-      const off = (baseVert + c) * 14;
-      packed.set(pt, off);
-      packed[off + 12] = CORNER_X[c];
-      packed[off + 13] = CORNER_Y[c];
-    }
+    particleTexData.set(pt, i * 12);
     const roleVal = pt[7];
     if (roleVal > 0.5 && roleVal < 1.5) {
       coreIdxList.push(i);
@@ -650,17 +644,7 @@ export async function buildMeadowData({ lowEnd, R, yieldSlice, useUint32 = true 
   }
 
   const coreCount = coreIdxList.length;
-  const coreIndices = new IndexArray(coreCount * 6);
-  for (let k = 0; k < coreCount; k++) {
-    const v = coreIdxList[k] << 2;
-    const o = k * 6;
-    coreIndices[o] = v;
-    coreIndices[o + 1] = v + 1;
-    coreIndices[o + 2] = v + 2;
-    coreIndices[o + 3] = v + 2;
-    coreIndices[o + 4] = v + 1;
-    coreIndices[o + 5] = v + 3;
-  }
+  const coreIds = new Uint16Array(coreIdxList);
 
   const meadowCount = meadowIdxList.length;
   const meadowPosX = new Float32Array(meadowCount);
@@ -669,13 +653,14 @@ export async function buildMeadowData({ lowEnd, R, yieldSlice, useUint32 = true 
   const meadowLayerBias = new Float32Array(meadowCount);
   const meadowOrigIdx = new Uint16Array(meadowCount);
   const meadowFlags = new Uint8Array(meadowCount);
-  const ovFlags = new Uint8Array(meadowCount);
-  const tempOv = new Uint8Array(meadowCount);
-  const sortedMeadow = new IndexArray(meadowCount * 6);
-  const overlayIndices = new IndexArray(meadowCount * 6);
-  const depthKeys = new Uint16Array(meadowCount);
+  const visKeys = new Uint16Array(meadowCount);
+  const visIdx = new Uint16Array(meadowCount);
+  const visOv = new Uint8Array(meadowCount);
   const tempKeys = new Uint16Array(meadowCount);
   const tempIdx = new Uint16Array(meadowCount);
+  const tempOv = new Uint8Array(meadowCount);
+  const sortedMeadowIds = new Uint16Array(meadowCount);
+  const overlayIds = new Uint16Array(meadowCount);
 
   for (let k = 0; k < meadowCount; k++) {
     const idx = meadowIdxList[k];
@@ -693,8 +678,10 @@ export async function buildMeadowData({ lowEnd, R, yieldSlice, useUint32 = true 
   }
 
   return {
-    packed,
-    coreIndices,
+    particleTexData,
+    texWidth,
+    texHeight,
+    coreIds,
     coreCount,
     meadowCount,
     meadowPosX,
@@ -703,12 +690,13 @@ export async function buildMeadowData({ lowEnd, R, yieldSlice, useUint32 = true 
     meadowLayerBias,
     meadowOrigIdx,
     meadowFlags,
-    ovFlags,
-    tempOv,
-    sortedMeadow,
-    overlayIndices,
-    depthKeys,
+    visKeys,
+    visIdx,
+    visOv,
     tempKeys,
     tempIdx,
+    tempOv,
+    sortedMeadowIds,
+    overlayIds,
   };
 }

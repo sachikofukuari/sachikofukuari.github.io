@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Bake Botanical Atlas</title>
+  <style>
+    body { margin: 24px; background: #161016; color: #f6e7ef; font-family: system-ui, sans-serif; }
+    a { display: inline-block; margin-bottom: 16px; padding: 10px 16px; background: #e66fa0; color: #161016; border-radius: 8px; font-weight: 600; text-decoration: none; }
+    canvas { display: block; max-width: 512px; height: auto; border: 1px solid #443; background: repeating-conic-gradient(#241c24 0% 25%, #1a141a 0% 50%) 50% / 24px 24px; }
+  </style>
+</head>
+<body>
+  <div id="status">Rendering 2048x2048 botanical atlas...</div>
+  <a id="download-atlas" download="botanical-atlas.png" hidden>Download botanical-atlas.png</a>
+  <div id="mount"></div>
+  <script type="module">
+    import { renderBotanicalAtlasCanvas } from "../src/lotus/atlas-procedural.js";
+
+    const { atlas } = await renderBotanicalAtlasCanvas(2048);
+    document.getElementById("mount").appendChild(atlas);
+    const blob = await new Promise((resolve) => atlas.toBlob(resolve, "image/png"));
+    const link = document.getElementById("download-atlas");
+    link.href = URL.createObjectURL(blob);
+    link.hidden = false;
+    document.getElementById("status").textContent = "Baked 2048x2048 atlas ready.";
+    document.body.dataset.baked = "1";
+  </script>
+</body>
+</html>

@@ -90,7 +90,7 @@ function resolveWorkerWs(path) {
 }
 
 function resolveAvatarSrc() {
-  return liveDiscordAvatarUrl || profileCfg.avatarFallback || profileCfg.avatarImage || null;
+  return liveDiscordAvatarUrl || profileCfg.avatarFallback || null;
 }
 
 function applyLiveAvatarToDom(url) {
@@ -203,7 +203,7 @@ const dialogCtrl = createDialogController({
 syncDiscordAvatar(true);
 
 // Pre-decode preferred banner asset on idle so opening the portfolio card never stutters on decode
-const bannerPreloadUrl = profileCfg.bannerWebp || profileCfg.banner || profileCfg.bannerImage;
+const bannerPreloadUrl = profileCfg.bannerWebp || profileCfg.banner;
 if (bannerPreloadUrl) {
   const warmBanner = () => {
     const img = new Image();
@@ -265,7 +265,6 @@ function syncMotionUi() {
 
 function applyLanguageUi(rerenderOpen = false) {
   htmlEl.lang = currentLang;
-  htmlEl.dataset.lang = currentLang;
   try {
     localStorage.setItem("portfolio-lang", currentLang);
   } catch {
@@ -387,11 +386,11 @@ function wireRenderedViewInteractions() {
       const peripherals = getToolsGroupItems(DATA, "Peripherals");
       const item = peripherals.find((u) => u.id === card.dataset.useId);
       if (!item) return;
-      const title = loc(item, "title", item.name || "");
-      const subtitle = loc(item, "subtitle", item.category || "");
-      const tag = loc(item, "tag", item.brand || "");
+      const title = loc(item, "title", "");
+      const subtitle = loc(item, "subtitle", "");
+      const tag = loc(item, "tag", "");
       const status = loc(item, "status", "in use");
-      const desc = loc(item, "description", item.notes || "");
+      const desc = loc(item, "description", "");
       const imgSrc = item.image ? safeUrl(item.image) : "";
       const visualHtml =
         imgSrc && imgSrc !== "#"
@@ -418,7 +417,7 @@ function wireRenderedViewInteractions() {
       const title = loc(work, "title", "");
       const category = loc(work, "category", "work");
       const status = loc(work, "status", "");
-      const desc = loc(work, "description", work.summary || "");
+      const desc = loc(work, "description", "");
       const media = dialogCtrl.renderWorkMedia(work);
       dialogCtrl.open(
         card,
@@ -434,7 +433,7 @@ function wireRenderedViewInteractions() {
   });
 
   document.getElementById("btn-copy-handle")?.addEventListener("click", () => {
-    const tag = DATA.profile?.tag || DATA.profile?.handle || "@sachikofukuari";
+    const tag = DATA.profile?.tag || "@sachikofukuari";
     copyText(tag, `${uiStr("copiedPrefix")} ${tag}`);
   });
 
@@ -529,11 +528,16 @@ navButtons.forEach((btn) => {
 });
 
 window.addEventListener("hashchange", () => {
-  const tab = normalizeTab(window.location.hash.replace(/^#/, ""));
+  const rawHash = window.location.hash.replace(/^#/, "");
+  if (!rawHash) {
+    if (stage === "open") closeToIntro(false, false);
+    return;
+  }
+  const tab = normalizeTab(rawHash);
   if (tab) {
     if (stage === "intro") {
       activeTab = tab;
-      openPortfolio();
+      openPortfolio(false);
     } else {
       navigateTo(tab, false);
     }
@@ -548,6 +552,8 @@ let touchStartScrollY = 0;
 let transitionLocked = false;
 let transitionUnlockTimer = 0;
 let exitCleanupTimer = 0;
+let focusHeadingTimer = 0;
+let restoreFocusTimer = 0;
 
 function lockTransition(durationMs) {
   transitionLocked = true;
@@ -563,17 +569,20 @@ function lockTransition(durationMs) {
   }, durationMs);
 }
 
-function openPortfolio() {
+function openPortfolio(updateHash = true) {
   if (stage === "open" || transitionLocked) return;
   clearTimeout(exitCleanupTimer);
   exitCleanupTimer = 0;
+  clearTimeout(focusHeadingTimer);
+  focusHeadingTimer = 0;
+  clearTimeout(restoreFocusTimer);
+  restoreFocusTimer = 0;
   lotusScene?.setTabIndex(TAB_INDEX[activeTab] || 0);
   lotusScene?.setBloom(true);
   greetingCtrl.clearWriteMasks();
   lockTransition(1780);
   stage = "open";
   bodyEl.dataset.stage = "open";
-  portfolioShell.hidden = false;
   portfolioShell.inert = false;
   portfolioShell.removeAttribute("aria-hidden");
   bottomNav?.removeAttribute("aria-hidden");
@@ -582,23 +591,28 @@ function openPortfolio() {
   btnBackIntro?.removeAttribute("aria-hidden");
   btnBackIntro?.removeAttribute("tabindex");
 
+  if (updateHash && normalizeTab(window.location.hash.replace(/^#/, "")) !== activeTab) {
+    history.pushState(null, "", `#${activeTab}`);
+  }
+
   resetPortfolioScroll();
   renderActiveView();
   updateNavState();
   greetingCtrl.resetMotion();
 
-  setTimeout(() => {
-    if (stage === "open") musicCtrl.ensureLoaded();
-  }, 1650);
-
-  setTimeout(() => {
+  focusHeadingTimer = setTimeout(() => {
+    focusHeadingTimer = 0;
     if (stage === "open") focusViewHeading();
   }, 1050);
 }
 
-function closeToIntro(restoreFocus = false) {
+function closeToIntro(restoreFocus = false, updateHash = true) {
   if (stage === "intro" || transitionLocked) return;
   dialogCtrl.close();
+  clearTimeout(focusHeadingTimer);
+  focusHeadingTimer = 0;
+  clearTimeout(restoreFocusTimer);
+  restoreFocusTimer = 0;
   lockTransition(2300);
   stage = "intro";
   vitalsCtrl.syncLifecycle();
@@ -613,6 +627,10 @@ function closeToIntro(restoreFocus = false) {
   btnBackIntro?.setAttribute("aria-hidden", "true");
   btnBackIntro?.setAttribute("tabindex", "-1");
 
+  if (updateHash && window.location.hash) {
+    history.replaceState(null, "", window.location.pathname + window.location.search);
+  }
+
   clearTimeout(exitCleanupTimer);
   exitCleanupTimer = setTimeout(() => {
     exitCleanupTimer = 0;
@@ -623,7 +641,8 @@ function closeToIntro(restoreFocus = false) {
   greetingCtrl.playWriteAnimation(200);
 
   if (restoreFocus) {
-    setTimeout(() => {
+    restoreFocusTimer = setTimeout(() => {
+      restoreFocusTimer = 0;
       if (stage === "intro") introTrigger?.focus({ preventScroll: true });
     }, 280);
   } else if (document.activeElement instanceof HTMLElement) {
@@ -631,7 +650,7 @@ function closeToIntro(restoreFocus = false) {
   }
 }
 
-introTrigger?.addEventListener("click", openPortfolio);
+introTrigger?.addEventListener("click", () => openPortfolio());
 btnBackIntro?.addEventListener("click", (e) => closeToIntro(e.detail === 0));
 
 window.addEventListener(

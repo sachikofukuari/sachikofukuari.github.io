@@ -44,7 +44,7 @@ window.PORTFOLIO_DATA = {
     name: "Sachiko Fukuari",
     subName: "(幸子福有)",
     tag: "@sachikofukuari",
-    description: "be kind! 💖🌸 ",
+    description: "be kind! 💖🌸",
     banner: "assets/images/banner.jpg?v=14",
     bannerWebp: "assets/images/banner.webp?v=14",
     bannerCredit: "Art by Takeshima Eku",

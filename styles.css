@@ -71,15 +71,6 @@
 }
 
 html,
-body,
-button,
-a,
-input,
-[role="button"] {
-  -webkit-tap-highlight-color: transparent;
-}
-
-html,
 body {
   margin: 0;
   padding: 0;
@@ -163,7 +154,6 @@ a {
   width: 100%;
   height: 100%;
   pointer-events: none;
-  view-transition-name: none;
 }
 
 .bg-fallback {
@@ -203,7 +193,6 @@ body[data-stage="open"] .lotus-canvas {
   z-index: 12;
   contain: strict;
   pointer-events: none;
-  view-transition-name: none;
   background: linear-gradient(
     to bottom,
     rgba(10, 4, 9, 0.22) 0%,
@@ -231,7 +220,6 @@ body[data-stage="open"] .open-blur-veil {
   z-index: 25;
   contain: strict;
   pointer-events: none;
-  view-transition-name: none;
   opacity: 1;
   transition: opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.12s;
   background: radial-gradient(
@@ -252,7 +240,8 @@ body.webgl-ready .lotus-canvas {
   opacity: 1;
 }
 
-body.webgl-fallback .lotus-canvas {
+body.webgl-fallback .lotus-canvas,
+body.webgl-fallback .sky-canvas {
   display: none;
 }
 
@@ -301,7 +290,6 @@ body[data-stage="open"] .lotus-svg-fallback {
   visibility: hidden;
   pointer-events: none;
   transform: translateX(-8px) scale(0.92);
-  view-transition-name: none;
   transition:
     opacity 0.45s cubic-bezier(0.22, 1, 0.36, 1),
     transform 0.45s cubic-bezier(0.22, 1, 0.36, 1),
@@ -338,7 +326,6 @@ body[data-stage="open"] .back-intro-btn {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
-  view-transition-name: none;
 }
 
 .util-icon-btn {
@@ -481,7 +468,7 @@ body[data-stage="open"] .intro-stage {
     0 0 6px rgba(255, 206, 236, 0.72),
     0 0 16px rgba(255, 114, 188, 0.54),
     0 0 32px rgba(255, 68, 162, 0.32);
-  transform: translate3d(calc(var(--gx, 0px) + var(--wx, 0px)), var(--gy, 0px), 0) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+  transform: translate3d(var(--gx, 0px), var(--gy, 0px), 0) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
 }
 
 .intro-greeting:not(.is-ready) {
@@ -494,7 +481,6 @@ body[data-stage="open"] .intro-stage {
   align-items: baseline;
   justify-content: center;
   white-space: pre;
-  transform: translate3d(var(--wx, 0px), 0, 0);
 }
 
 .intro-greeting.is-writing .greeting-char {
@@ -820,12 +806,6 @@ body[data-transitioning="true"] .portfolio-shell {
   line-height: 1.2;
 }
 
-.hero-sparkle {
-  color: var(--star);
-  font-size: 0.78em;
-  filter: drop-shadow(0 0 8px color-mix(in srgb, var(--star) 55%, transparent));
-}
-
 .hero-meta {
   margin: 4px 0 0;
   font-size: 13px;
@@ -841,35 +821,6 @@ body[data-transitioning="true"] .portfolio-shell {
   align-items: center;
   gap: 8px;
   padding-top: 10px;
-}
-
-.social-icon-btn {
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: color-mix(in srgb, var(--surface-tile) 85%, transparent);
-  border: 1px solid var(--border);
-  color: var(--text-secondary);
-  transition:
-    background-color 0.2s ease,
-    border-color 0.2s ease,
-    color 0.2s ease,
-    transform 0.2s ease;
-}
-
-.social-icon-btn:hover {
-  background: var(--surface-pill-active);
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-  transform: translateY(-2px);
-}
-
-.social-icon-btn svg {
-  width: 17px;
-  height: 17px;
 }
 
 .hero-primary-btn {
@@ -928,31 +879,6 @@ body[data-transitioning="true"] .portfolio-shell {
   letter-spacing: 0.01em;
 }
 
-.hero-stats {
-  display: flex;
-  align-items: center;
-  gap: 22px;
-}
-
-.hero-stat {
-  text-align: right;
-  line-height: 1.15;
-}
-
-.hero-stat-val {
-  display: block;
-  font-family: var(--font-serif);
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.hero-stat-lbl {
-  display: block;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
 /* Decorative Sakura Corner Clusters */
 .sakura-deco {
   position: absolute;
@@ -975,10 +901,10 @@ body[data-transitioning="true"] .portfolio-shell {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="paused"]) .sakura-deco-tl {
+  :root:not([data-motion="paused"]) body[data-stage="open"]:not([data-page-inactive="true"]) .sakura-deco-tl {
     animation: sakura-sway 6.2s ease-in-out infinite;
   }
-  :root:not([data-motion="paused"]) .sakura-deco-br {
+  :root:not([data-motion="paused"]) body[data-stage="open"]:not([data-page-inactive="true"]) .sakura-deco-br {
     animation: sakura-sway-alt 7.1s ease-in-out infinite;
   }
 }
@@ -1159,6 +1085,16 @@ body[data-transitioning="true"] .portfolio-shell {
 .yt-play-btn:hover {
   transform: scale(1.06);
   background: color-mix(in srgb, var(--accent) 28%, var(--surface-pill-active));
+}
+
+.yt-play-btn.is-loading {
+  opacity: 0.72;
+  animation: yt-pulse 0.9s ease-in-out infinite alternate;
+}
+
+@keyframes yt-pulse {
+  from { opacity: 0.55; }
+  to { opacity: 0.95; }
 }
 
 .yt-play-btn svg {
@@ -1555,12 +1491,6 @@ body[data-transitioning="true"] .portfolio-shell {
   gap: 18px;
 }
 
-.uses-grid-empty,
-.works-grid-empty {
-  grid-template-columns: minmax(0, 360px);
-  justify-content: center;
-}
-
 .tool-monogram-badge {
   width: 72px;
   height: 72px;
@@ -1907,31 +1837,6 @@ button.use-card:hover {
   line-height: 1.65;
 }
 
-.currently-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 0;
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
-}
-
-.currently-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 13px;
-}
-
-.currently-key {
-  color: var(--text-muted);
-}
-
-.currently-val {
-  color: var(--text-primary);
-  text-align: right;
-}
-
 .copy-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2054,7 +1959,6 @@ button.use-card:hover {
   background: var(--surface-pill);
   border: 1px solid var(--border);
   box-shadow: var(--shadow);
-  view-transition-name: none;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -2110,10 +2014,6 @@ body[data-stage="open"] .bottom-nav {
 .bottom-nav-btn[aria-current="page"] .nav-pill-bg {
   background: var(--surface-pill-active);
   border-color: var(--border);
-}
-
-body[data-stage="open"] .bottom-nav-btn[aria-current="page"] .nav-pill-bg {
-  view-transition-name: active-nav-pill;
 }
 
 .nav-icon {

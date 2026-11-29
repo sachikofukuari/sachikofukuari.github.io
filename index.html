@@ -40,11 +40,12 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;600;700&display=swap">
   <link rel="preload" href="./assets/fonts/1FTV-VIP-Alpha-Brights.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./assets/images/botanical-atlas.webp" as="fetch" type="image/webp" crossorigin fetchpriority="high">
   <link rel="stylesheet" href="./styles.css">
   <noscript><style>.intro-greeting, .bloom-cue { opacity: 1 !important; visibility: visible !important; }</style></noscript>
 </head>
 <body data-stage="intro">
-  <!-- Soft pink + drifting white mist fallback behind WebGL -->
+  <!-- Black backdrop behind WebGL sky -->
   <div class="bg-fallback" aria-hidden="true"></div>
 
   <!-- Background WebGL starry twilight sky + curved aurora behind intro copy -->
@@ -53,7 +54,7 @@
   <!-- Transparent foreground WebGL flowerbed + 3D lotus layered over intro copy -->
   <canvas id="lotus-canvas" class="lotus-canvas" aria-hidden="true"></canvas>
 
-  <!-- Constant-radius blur veil for open inner pages (avoids re-filtering 120Hz WebGL) -->
+  <!-- Subtle dark scrim behind open inner pages (avoids re-filtering 120Hz WebGL) -->
   <div class="open-blur-veil" aria-hidden="true"></div>
 
   <!-- Graceful static/CSS fallback shown only if WebGL context cannot initialize -->

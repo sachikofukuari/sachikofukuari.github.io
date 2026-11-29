@@ -12,7 +12,6 @@ export function createVitalsController({
 }) {
   const cfg = data.vitals || {};
   const offlineMs = Number(cfg.offlineTimeoutMs) || 15000;
-  const offlineNote = cfg.offlineNote || "monitor not on right now";
   const timeFormatter = createTimeFormatter(cfg.timezone || "Asia/Ho_Chi_Minh");
 
   const state = {
@@ -21,10 +20,10 @@ export function createVitalsController({
     reconnectTimer: 0,
     connectTimeoutTimer: 0,
     isConnecting: false,
+    hadMessageInSession: false,
     bpm: null,
     lastHeartbeatMs: 0,
     lastSessionDataMs: 0,
-    statusText: offlineNote,
   };
 
   function isNeeded() {
@@ -95,15 +94,20 @@ export function createVitalsController({
     }, delayMs);
   }
 
-  function connectSocket() {
+  function connectSocket(force = false) {
     const wsUrl = resolveWorkerWs("/pulsoid") || cfg.pulsoidWsUrl;
-    if (!wsUrl || !isNeeded() || state.isConnecting) return;
-    if (state.ws && (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)) {
+    if (!wsUrl || !isNeeded() || (state.isConnecting && !force)) return;
+    if (
+      !force &&
+      state.ws &&
+      (state.ws.readyState === WebSocket.OPEN || state.ws.readyState === WebSocket.CONNECTING)
+    ) {
       return;
     }
 
     closeSocket();
     state.isConnecting = true;
+    state.hadMessageInSession = false;
     state.lastSessionDataMs = Date.now();
 
     let ws;
@@ -112,7 +116,6 @@ export function createVitalsController({
       state.ws = ws;
     } catch {
       state.isConnecting = false;
-      state.statusText = offlineNote;
       updateDom();
       scheduleReconnect(4500);
       return;
@@ -121,7 +124,6 @@ export function createVitalsController({
     state.connectTimeoutTimer = setTimeout(() => {
       if (state.ws === ws && ws.readyState !== WebSocket.OPEN) {
         closeSocket();
-        state.statusText = offlineNote;
         updateDom();
         scheduleReconnect(3500);
       }
@@ -146,16 +148,15 @@ export function createVitalsController({
           parsed?.heart_rate;
         if (typeof rawHr === "number" && Number.isFinite(rawHr)) {
           const now = Date.now();
+          state.hadMessageInSession = true;
           state.lastSessionDataMs = now;
           const bpm = Math.round(rawHr);
           if (bpm > 0 && bpm < 260) {
             state.bpm = bpm;
             state.lastHeartbeatMs = now;
-            state.statusText = "live";
           } else if (bpm === 0) {
             state.bpm = null;
             state.lastHeartbeatMs = 0;
-            state.statusText = offlineNote;
           }
           updateDom();
         }
@@ -171,7 +172,6 @@ export function createVitalsController({
       clearTimeout(state.connectTimeoutTimer);
       state.connectTimeoutTimer = 0;
       if (!isLiveNow()) {
-        state.statusText = offlineNote;
         updateDom();
       }
       scheduleReconnect(4000);
@@ -205,17 +205,16 @@ export function createVitalsController({
         const now = Date.now();
         if (state.lastHeartbeatMs > 0 && now - state.lastHeartbeatMs > offlineMs) {
           state.bpm = null;
-          state.statusText = offlineNote;
         }
+        const staleLimit = state.hadMessageInSession ? 45000 : 180000;
         if (
           state.ws &&
           state.ws.readyState === WebSocket.OPEN &&
           !state.isConnecting &&
           !state.reconnectTimer &&
-          now - state.lastSessionDataMs > 30000
+          now - state.lastSessionDataMs > staleLimit
         ) {
-          state.lastSessionDataMs = now;
-          connectSocket();
+          connectSocket(true);
         }
         updateDom();
       }, 1000);

@@ -40,7 +40,7 @@ function renderAvatarMarkup(avatarSrc, altText) {
 }
 
 function renderBannerHtml(p) {
-  const rawBanner = p.banner || p.bannerImage || "";
+  const rawBanner = p.banner || "";
   const rawWebp = p.bannerWebp || "";
   const bannerSrc = rawBanner ? safeUrl(rawBanner) : "";
   if (!bannerSrc || bannerSrc === "#") return getDefaultBannerSvg();
@@ -60,38 +60,13 @@ function renderHeroCardHtml({ data, loc, avatarSrc }) {
   const avatarHtml = renderAvatarMarkup(avatarSrc, p.name || "Profile avatar");
 
   const { main: nameMain, sub: nameSub } = splitDisplayName(p);
-  const tagValue = p.tag || p.handle;
-  const descValue = loc(p, "description", p.bio || "");
-  const contactLabel = loc(p, "contactButtonLabel", p.primaryAction?.label || "contact");
-  const targetTab = normalizeTab(p.primaryAction?.targetTab || "contact") || "contact";
-
-  const metaParts = [tagValue, p.location, p.pronouns, p.joined].filter(Boolean);
-  const socialsHtml = (p.socials || [])
-    .map((s) => {
-      const href = safeUrl(s.url);
-      const ext = isExternalUrl(href);
-      const tab = href.startsWith("#") ? normalizeTab(href.slice(1)) : null;
-      const tabAttr = tab ? ` data-nav-tab="${esc(tab)}"` : "";
-      return `<a class="social-icon-btn" href="${esc(href)}" aria-label="${esc(s.label)}"${tabAttr}${ext ? ' target="_blank" rel="noopener noreferrer"' : ""}>${getSmallIconSvg(s.icon)}</a>`;
-    })
-    .join("");
+  const tagValue = p.tag || "";
+  const descValue = loc(p, "description", "");
+  const contactLabel = loc(p, "contactButtonLabel", "contact");
 
   const primaryActionHtml = contactLabel
-    ? `<button class="hero-primary-btn" type="button" data-nav-tab="${esc(targetTab)}">${getSmallIconSvg("card")}<span>${esc(contactLabel)}</span>${getSmallIconSvg("arrowRight")}</button>`
+    ? `<button class="hero-primary-btn" type="button" data-nav-tab="contact">${getSmallIconSvg("card")}<span>${esc(contactLabel)}</span>${getSmallIconSvg("arrowRight")}</button>`
     : "";
-
-  const statsHtml =
-    Array.isArray(p.stats) && p.stats.length > 0
-      ? `<div class="hero-stats">${p.stats
-          .map(
-            (st) => `
-            <div class="hero-stat">
-              <span class="hero-stat-val">${esc(st.value)}</span>
-              <span class="hero-stat-lbl">${esc(st.label)}</span>
-            </div>`
-          )
-          .join("")}</div>`
-      : "";
 
   const sakura = data.decorations?.sakuraAccents !== false;
 
@@ -110,24 +85,16 @@ function renderHeroCardHtml({ data, loc, avatarSrc }) {
               <div class="hero-avatar-frame" data-avatar-slot="hero">${avatarHtml}</div>
               <div class="hero-name-block">
                 <h1 id="view-heading" class="hero-name" tabindex="-1">
-                  <span class="hero-name-main">${esc(nameMain)}${p.sparkle ? ` <span class="hero-sparkle" aria-hidden="true">${esc(p.sparkle)}</span>` : ""}</span>
+                  <span class="hero-name-main">${esc(nameMain)}</span>
                   ${nameSub ? `<span class="hero-name-sub">${esc(nameSub)}</span>` : ""}
                 </h1>
-                ${metaParts.length ? `<p class="hero-meta">${metaParts.map((m) => `<span>${esc(m)}</span>`).join('<span aria-hidden="true">·</span>')}</p>` : ""}
+                ${tagValue ? `<p class="hero-meta"><span>${esc(tagValue)}</span></p>` : ""}
               </div>
             </div>
-            ${
-              socialsHtml || primaryActionHtml
-                ? `<div class="hero-actions">
-                    ${socialsHtml}
-                    ${primaryActionHtml}
-                  </div>`
-                : ""
-            }
+            ${primaryActionHtml ? `<div class="hero-actions">${primaryActionHtml}</div>` : ""}
           </div>
           <div class="hero-bottom-row">
             <p class="hero-bio">${esc(descValue)}</p>
-            ${statsHtml}
           </div>
         </div>
       </section>
@@ -236,9 +203,9 @@ export function renderHomeView(ctx) {
 }
 
 function renderUseCardHtml(item, loc, { interactive }) {
-  const title = loc(item, "title", item.name || "");
-  const subtitle = loc(item, "subtitle", item.category || "");
-  const tag = loc(item, "tag", item.brand || "");
+  const title = loc(item, "title", "");
+  const subtitle = loc(item, "subtitle", "");
+  const tag = loc(item, "tag", "");
   const status = loc(item, "status", "in use");
   const imgSrc = item.image ? safeUrl(item.image) : "";
   const visualHtml =
@@ -328,7 +295,7 @@ function renderWorkCardHtml(work, loc) {
   const title = loc(work, "title", "");
   const category = loc(work, "category", "work");
   const status = loc(work, "status", "");
-  const summary = loc(work, "description", work.summary || "");
+  const summary = loc(work, "description", "");
   const imgSrc = work.image ? safeUrl(work.image) : "";
   const coverHtml =
     imgSrc && imgSrc !== "#"
@@ -426,10 +393,9 @@ export function renderContactView({ data, avatarSrc, loc, uiStr }) {
   const lk = data.contact || {};
   const avatarHtml = renderAvatarMarkup(avatarSrc, p.name || "Avatar");
   const { main: nameMain, sub: nameSub } = splitDisplayName(p);
-  const tagVal = p.tag || p.handle;
+  const tagVal = p.tag || "";
   const contactDesc = loc(lk, "description", "");
-  const descVal = contactDesc || loc(p, "description", p.bio || "");
-  const subParts = [tagVal, p.pronouns].filter(Boolean);
+  const descVal = contactDesc || loc(p, "description", "");
 
   return `
     <div class="portfolio-view-inner">
@@ -443,26 +409,12 @@ export function renderContactView({ data, avatarSrc, loc, uiStr }) {
           <div class="hero-identity contact-identity">
             <div class="hero-avatar-frame contact-avatar-frame" data-avatar-slot="contact">${avatarHtml}</div>
             <div>
-              <h2 class="hero-name contact-name"><span class="hero-name-main">${esc(nameMain)}${p.sparkle ? ` <span class="hero-sparkle" aria-hidden="true">${esc(p.sparkle)}</span>` : ""}</span>${nameSub ? `<span class="hero-name-sub">${esc(nameSub)}</span>` : ""}</h2>
-              ${subParts.length ? `<p class="hero-meta">${esc(subParts.join(" · "))}</p>` : ""}
+              <h2 class="hero-name contact-name"><span class="hero-name-main">${esc(nameMain)}</span>${nameSub ? `<span class="hero-name-sub">${esc(nameSub)}</span>` : ""}</h2>
+              ${tagVal ? `<p class="hero-meta">${esc(tagVal)}</p>` : ""}
             </div>
           </div>
 
           <p class="card-bio-text">${esc(descVal)}</p>
-
-          ${
-            Array.isArray(lk.currently) && lk.currently.length
-              ? `<div class="currently-list">${lk.currently
-                  .map(
-                    (row) => `
-                  <div class="currently-row">
-                    <span class="currently-key">${esc(row.label)}</span>
-                    <span class="currently-val">${esc(row.value)}</span>
-                  </div>`
-                  )
-                  .join("")}</div>`
-              : ""
-          }
 
           <div class="copy-actions">
             <button class="action-chip-btn" type="button" id="btn-copy-handle">${esc(uiStr("copyHandle"))}</button>

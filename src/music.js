@@ -15,15 +15,10 @@ export function createMusicController({
   function getMusicConfig() {
     const raw = data.music;
     if (!raw) return null;
-    const url = raw.youtubeUrl || raw.url || "";
-    const videoId = raw.videoId || extractYouTubeId(url);
-    const cover =
-      raw.coverImage ||
-      raw.thumbnail ||
-      (videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : "");
-    const openUrl =
-      raw.musicUrl ||
-      (videoId ? `https://music.youtube.com/watch?v=${videoId}` : url);
+    const url = raw.youtubeUrl || "";
+    const videoId = extractYouTubeId(url);
+    const cover = raw.coverImage || (videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : "");
+    const openUrl = videoId ? `https://music.youtube.com/watch?v=${videoId}` : url;
     const startAtSec = parseStartAtSeconds(raw.startAt);
     const defaultVolRaw = raw.defaultVolume ?? 50;
     const defaultVolume = Math.max(
@@ -87,8 +82,15 @@ export function createMusicController({
 
     const music = getMusicConfig();
     if (miniBtn) {
-      miniBtn.innerHTML = state.playing ? getSmallIconSvg("pause") : getSmallIconSvg("play");
-      miniBtn.setAttribute("aria-label", state.playing ? uiStr("pauseSong") : uiStr("playSong"));
+      const iconState = state.playing ? "pause" : "play";
+      if (miniBtn.dataset.iconState !== iconState) {
+        miniBtn.dataset.iconState = iconState;
+        miniBtn.innerHTML = state.playing ? getSmallIconSvg("pause") : getSmallIconSvg("play");
+      }
+      const nextLabel = state.playing ? uiStr("pauseSong") : uiStr("playSong");
+      if (miniBtn.getAttribute("aria-label") !== nextLabel) {
+        miniBtn.setAttribute("aria-label", nextLabel);
+      }
     }
     if (eqBars) {
       eqBars.classList.toggle("is-active", state.playing);
@@ -108,9 +110,20 @@ export function createMusicController({
     const widgetEq = document.getElementById("yt-widget-eq");
 
     if (btnPlay) {
-      btnPlay.innerHTML = state.playing ? getSmallIconSvg("pause") : getSmallIconSvg("play");
-      btnPlay.setAttribute("aria-label", state.playing ? uiStr("pauseSong") : uiStr("playSong"));
+      const isLoading = state.pendingPlay && !state.ready;
+      const iconState = state.playing ? "pause" : "play";
+      if (btnPlay.dataset.iconState !== iconState) {
+        btnPlay.dataset.iconState = iconState;
+        btnPlay.innerHTML = state.playing ? getSmallIconSvg("pause") : getSmallIconSvg("play");
+      }
+      const nextLabel = state.playing ? uiStr("pauseSong") : uiStr("playSong");
+      if (btnPlay.getAttribute("aria-label") !== nextLabel) {
+        btnPlay.setAttribute("aria-label", nextLabel);
+      }
       btnPlay.classList.toggle("is-playing", state.playing);
+      btnPlay.classList.toggle("is-loading", isLoading);
+      if (isLoading) btnPlay.setAttribute("aria-busy", "true");
+      else btnPlay.removeAttribute("aria-busy");
     }
     if (widgetEq) {
       widgetEq.classList.toggle("is-active", state.playing);
@@ -128,8 +141,15 @@ export function createMusicController({
     }
     if (btnMute) {
       const effectivelyMuted = state.muted || state.volume === 0;
-      btnMute.innerHTML = effectivelyMuted ? getSmallIconSvg("volumeMuted") : getSmallIconSvg("volumeOn");
-      btnMute.setAttribute("aria-label", effectivelyMuted ? uiStr("unmuteSong") : uiStr("muteSong"));
+      const iconState = effectivelyMuted ? "muted" : "unmuted";
+      if (btnMute.dataset.iconState !== iconState) {
+        btnMute.dataset.iconState = iconState;
+        btnMute.innerHTML = effectivelyMuted ? getSmallIconSvg("volumeMuted") : getSmallIconSvg("volumeOn");
+      }
+      const nextLabel = effectivelyMuted ? uiStr("unmuteSong") : uiStr("muteSong");
+      if (btnMute.getAttribute("aria-label") !== nextLabel) {
+        btnMute.setAttribute("aria-label", nextLabel);
+      }
     }
     if (volEl) {
       const displayVol = state.muted ? 0 : state.volume;
@@ -179,7 +199,6 @@ export function createMusicController({
       controls: 0,
       disablekb: 1,
       fs: 0,
-      modestbranding: 1,
       rel: 0,
       playsinline: 1,
     };
@@ -298,6 +317,7 @@ export function createMusicController({
     ensureLoaded();
     if (!state.ready || !state.player) {
       state.pendingPlay = !state.pendingPlay;
+      syncControlsDom();
       return;
     }
     try {
@@ -332,6 +352,7 @@ export function createMusicController({
     });
 
     seekEl?.addEventListener("change", () => {
+      ensureLoaded();
       const ratio = Math.max(0, Math.min(1, Number(seekEl.value) / 1000));
       setRangeFill(seekEl, ratio * 100);
       if (state.ready && state.player) {

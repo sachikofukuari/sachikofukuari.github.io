@@ -82,7 +82,7 @@ export function insideStaticView(x, y, z, size) {
   return true;
 }
 
-export function buildViewMatrix(cx, cy, cz, tx, ty, tz) {
+export function buildViewMatrix(cx, cy, cz, tx, ty, tz, out = new Float32Array(9)) {
   let fx = tx - cx;
   let fy = ty - cy;
   let fz = tz - cz;
@@ -91,15 +91,23 @@ export function buildViewMatrix(cx, cy, cz, tx, ty, tz) {
   fy /= fLen;
   fz /= fLen;
   let rx = fz;
-  let ry = 0;
   let rz = -fx;
   const rLen = Math.hypot(rx, rz) || 1;
   rx /= rLen;
   rz /= rLen;
-  const ux = fy * rz - fz * ry;
+  const ux = fy * rz;
   const uy = fz * rx - fx * rz;
-  const uz = fx * ry - fy * rx;
-  return new Float32Array([rx, ux, fx, ry, uy, fy, rz, uz, fz]);
+  const uz = -fy * rx;
+  out[0] = rx;
+  out[1] = ux;
+  out[2] = fx;
+  out[3] = 0;
+  out[4] = uy;
+  out[5] = fy;
+  out[6] = rz;
+  out[7] = uz;
+  out[8] = fz;
+  return out;
 }
 
 export function buildStamenMeshData(R) {

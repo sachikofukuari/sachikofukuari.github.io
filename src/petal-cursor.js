@@ -12,7 +12,7 @@ export function createPetalCursor(canvas, options) {
     let disposed = false;
     let paused = !!(options && options.paused);
 
-    if (!canvas) {
+    if (!canvas || window.matchMedia("(hover: none) and (pointer: coarse)").matches) {
       return {
         setPaused() {},
         destroy() {},
