@@ -220,12 +220,17 @@ export function attachImageFallbacks(container) {
     img.addEventListener(
       "error",
       () => {
+        if (!img.isConnected) return;
         const type = img.dataset.iconType || "palette";
         const kind = img.dataset.kind || "gear";
+        if (kind === "banner") {
+          const mediaNode = img.parentElement?.tagName === "PICTURE" ? img.parentElement : img;
+          if (mediaNode?.isConnected) mediaNode.outerHTML = getDefaultBannerSvg();
+          return;
+        }
         const target = img.parentElement?.tagName === "PICTURE" ? img.parentElement.parentElement : img.parentElement;
         if (!target) return;
         if (kind === "avatar") target.innerHTML = getDefaultAvatarSvg();
-        else if (kind === "banner") target.innerHTML = getDefaultBannerSvg();
         else if (kind === "work") target.innerHTML = getWorkCoverSvg(Number(img.dataset.seed) || 1);
         else if (kind === "music") target.innerHTML = getSmallIconSvg("ytMusic");
         else target.innerHTML = getGearIllustrationSvg(type);

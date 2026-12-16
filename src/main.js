@@ -92,6 +92,19 @@ let innerPromise = null;
 let waveFxInst = null;
 let waveFxPromise = null;
 let prewarmStarted = false;
+let preloadedBannerImg = null;
+
+function preloadBannerAsset() {
+  if (preloadedBannerImg) return preloadedBannerImg;
+  const bannerPreloadUrl = profileCfg.bannerWebp || profileCfg.banner;
+  if (!bannerPreloadUrl) return null;
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  img.src = bannerPreloadUrl;
+  img.decode?.().catch(() => {});
+  preloadedBannerImg = img;
+  return preloadedBannerImg;
+}
 
 function loadWaveFx() {
   if (waveFxInst) return Promise.resolve(waveFxInst);
@@ -146,6 +159,7 @@ function loadInnerRuntime() {
 
       innerInst = { ...mod, uiFx, musicCtrl, vitalsCtrl, dialogCtrl };
       musicCtrl.syncMiniPlayerDom();
+      preloadBannerAsset();
       return innerInst;
     });
   }
@@ -243,20 +257,14 @@ function warmDeferredAssets() {
   loadWaveFx()
     .then((fx) => fx.warm())
     .catch(() => {});
-  loadInnerRuntime()
-    .then((inner) => inner.warmSnapshotAssets?.())
-    .catch(() => {});
-  syncDiscordAvatar(true);
 
-  const bannerPreloadUrl = profileCfg.bannerWebp || profileCfg.banner;
-  if (bannerPreloadUrl) {
-    const img = new Image();
-    img.src = bannerPreloadUrl;
-    img.decode?.().catch(() => {});
-  }
+  preloadBannerAsset();
+  loadInnerRuntime().catch(() => {});
+  syncDiscordAvatar(true);
 }
 
 function schedulePrewarm() {
+  preloadBannerAsset();
   if (initialHashTab) {
     loadWaveFx().then((fx) => fx.warm()).catch(() => {});
     loadInnerRuntime().catch(() => {});
@@ -472,27 +480,71 @@ function measureRestingBox(el) {
   return { left, top, width, height, radius };
 }
 
-function getActiveCardElements(scope = portfolioMain, tab = activeTab) {
+function discoverWarpTargets(scope = portfolioMain, { gridOnly = false, includeChrome = true } = {}) {
   if (!scope) return [];
-  if (tab === "home") return Array.from(scope.querySelectorAll(".hero-card, .widget-card"));
-  if (tab === "contact") return Array.from(scope.querySelectorAll(".glass-panel, .link-row-card"));
-  return Array.from(scope.querySelectorAll(".use-card, .work-card"));
+  const matched = new Set();
+  const isIgnored = (el) => !el || el.matches?.("[data-wave-ignore]") || Boolean(el.closest?.("[data-wave-ignore]"));
+
+  const seedSelector = gridOnly
+    ? '.use-card, .work-card, [data-wave-card], [data-wave-auto="true"]'
+    : includeChrome
+      ? '.section-head-centered, .filter-pills, .hero-card, .sakura-deco, .widget-card, .use-card, .work-card, .glass-panel, .link-row-card, [data-wave-card], [data-wave-auto="true"]'
+      : '.hero-card, .widget-card, .use-card, .work-card, .glass-panel, .link-row-card, [data-wave-card], [data-wave-auto="true"]';
+
+  scope.querySelectorAll(seedSelector).forEach((el) => {
+    if (!isIgnored(el)) matched.add(el);
+  });
+
+  // Auto-discover any manually added card/widget elements in containers so future HTML additions work automatically
+  const containers = [
+    scope,
+    ...scope.querySelectorAll(
+      '.home-widgets-row, .uses-grid, .works-grid, .contact-grid, .contact-links, [data-wave-group], [class*="grid"], [class*="row"]'
+    ),
+  ];
+  const matchedList = Array.from(matched);
+  for (const parent of containers) {
+    if (!parent?.children) continue;
+    for (const el of parent.children) {
+      if (matched.has(el) || isIgnored(el) || el.getAttribute?.("aria-hidden") === "true") continue;
+      if (el.matches?.(".section-head-centered, .filter-pills, .sakura-deco, .hero-wrap")) continue;
+      if (matchedList.some((m) => el.contains(m) || (!m.classList?.contains("sakura-deco") && m.contains(el)))) {
+        continue;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 40 || rect.height <= 24) continue;
+      const cs = getComputedStyle(el);
+      const bg = cs.backgroundColor || "";
+      const hasBgColor = Boolean(bg) && !/^transparent$/i.test(bg) && !/rgba?\([^)]*,\s*0(?:\.0+)?\s*\)$/i.test(bg);
+      const hasSurface =
+        hasBgColor ||
+        (cs.backgroundImage && cs.backgroundImage !== "none") ||
+        (cs.backdropFilter && cs.backdropFilter !== "none") ||
+        (parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== "none") ||
+        parseFloat(cs.borderTopLeftRadius) > 2;
+      if (hasSurface) {
+        el.dataset.waveAuto = "true";
+        matched.add(el);
+        matchedList.push(el);
+      }
+    }
+  }
+
+  return Array.from(matched);
 }
 
-function getDomWarpTargets(scope, { tab = activeTab, gridOnly = false } = {}) {
-  if (!scope) return [];
-  if (gridOnly) return Array.from(scope.querySelectorAll(".use-card, .work-card"));
-  if (tab === "home") return Array.from(scope.querySelectorAll(".hero-card, .sakura-deco, .widget-card"));
-  if (tab === "contact") return Array.from(scope.querySelectorAll(".section-head-centered, .glass-panel, .link-row-card"));
-  return Array.from(scope.querySelectorAll(".section-head-centered, .filter-pills, .use-card, .work-card"));
+function getActiveCardElements(scope = portfolioMain) {
+  return discoverWarpTargets(scope, { gridOnly: false, includeChrome: false });
 }
 
-function getSdfWarpTargets(scope, { tab = activeTab, gridOnly = false } = {}) {
-  if (!scope) return [];
-  if (gridOnly) return Array.from(scope.querySelectorAll(".use-card, .work-card"));
-  if (tab === "home") return Array.from(scope.querySelectorAll(".hero-card, .widget-card"));
-  if (tab === "contact") return Array.from(scope.querySelectorAll(".section-head-centered, .glass-panel, .link-row-card"));
-  return Array.from(scope.querySelectorAll(".section-head-centered, .filter-pills, .use-card, .work-card"));
+function getDomWarpTargets(scope, { gridOnly = false } = {}) {
+  return discoverWarpTargets(scope, { gridOnly, includeChrome: true });
+}
+
+function getSdfWarpTargets(scope, { gridOnly = false } = {}) {
+  return discoverWarpTargets(scope, { gridOnly, includeChrome: !gridOnly }).filter(
+    (el) => !el.classList?.contains("sakura-deco")
+  );
 }
 
 function measureWarpRadius(el, box) {
@@ -520,42 +572,33 @@ function resetTargetWarpStyles(el, opacityOnly = false) {
   el.style.webkitMaskSize = "";
   el.style.maskRepeat = "";
   el.style.webkitMaskRepeat = "";
+  el.style.filter = "";
   if (!opacityOnly) el.style.transform = "";
   el.style.pointerEvents = "";
   el.classList.remove("is-warping-card");
 }
 
-function getUnionBounds(boxes) {
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  for (const b of boxes) {
-    if (!b || b.width <= 8 || b.height <= 8) continue;
-    minX = Math.min(minX, b.left);
-    minY = Math.min(minY, b.top);
-    maxX = Math.max(maxX, b.left + b.width);
-    maxY = Math.max(maxY, b.top + b.height);
-  }
-  if (!Number.isFinite(minX)) return null;
-  return { left: minX, top: minY, width: Math.max(40, maxX - minX), height: Math.max(40, maxY - minY) };
+function smoothstep(edge0, edge1, x) {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
 }
 
-function evalCardDistances(box, scrollDy, originX, originY, effSpine, sqX) {
-  const left = box.left;
-  const top = box.top - scrollDy;
-  const right = left + box.width;
-  const bottom = top + box.height;
-  const cx = left + box.width * 0.5;
-  const cy = top + box.height * 0.5;
-  const nearX = Math.max(left, Math.min(originX, right));
-  const nearY = Math.max(top, Math.min(originY, bottom));
-  const minDx = Math.max(0, Math.abs(nearX - originX) - effSpine) * sqX;
-  const minD = Math.hypot(minDx, nearY - originY);
-  const maxAxX = Math.max(Math.abs(originX - left), Math.abs(originX - right));
-  const farDx = Math.max(0, maxAxX - effSpine) * sqX;
-  const farY = Math.max(Math.abs(originY - top), Math.abs(originY - bottom));
-  return { cx, cy, minD, maxCornerD: Math.hypot(farDx, farY) };
+function evalCardWaveMaskGeom(box, cardP, kScale = 1) {
+  const sq = 1.4;
+  const hw = box.width * 0.5;
+  const hh = box.height * 0.5;
+  const aRad = Math.min(24 * kScale, Math.min(hw, hh) * 0.24);
+  const baseSpine = Math.max(0, hw * 0.88 - aRad);
+  const h = Math.max(0, Math.min(1, (cardP - 0.12) / 0.88));
+  const moved = 1 - Math.pow(1 - h, 2.35);
+  const B = smoothstep(0, 0.45, moved);
+  const spine = baseSpine * (1 - B);
+  const uIn = smoothstep(0, 0.12, cardP);
+  const maxR = Math.hypot((hw + 84) * sq, box.height + 84) + 52 * kScale;
+  const radius = cardP < 0.12
+    ? aRad + 12 * kScale * (1 - uIn)
+    : aRad + (maxR - aRad) * moved;
+  return { radius, spine, h };
 }
 
 /**
@@ -615,11 +658,11 @@ function assignBottomUpRows(items, getBox, getEl = null) {
 }
 
 /**
- * Real WebGL2 Optical Lens Warp Controller (ported from `uxpilot-effect`):
- * - Captures leaving & arriving card subtrees into offscreen Canvas2D textures.
- * - Physically warps, splits RGB channels, and blurs pixels along the traveling wave crest.
- * - Hands off cleanly to live 80%-frosted DOM cards with zero brightness dip or blur pop,
- *   falling back to compositor opacity+transform crossfade if snapshots are unavailable.
+ * 100% Real Live DOM + WebGL2 Wave Overlay Controller:
+ * - Animates the real Retina frosted-glass DOM cards directly using shadow-preserving
+ *   radial feather masks, smooth outgoing blur melt, and spring reveal.
+ * - Synchronizes 1:1 per frame with `wave-fx.js` Sakura-Aurora crests & sparkles
+ *   (zero SVG screenshots, zero low-res blur, zero 0.5s handoff pop-in).
  */
 const cardWarpCtrl = (() => {
   let active = null;
@@ -634,16 +677,113 @@ const cardWarpCtrl = (() => {
     }
   }
 
+  function applyOutgoingLiveDom(target, cardP, kScale = 1) {
+    if (target.cleared || !target.el.isConnected) return;
+    const el = target.el;
+    if (cardP <= 0.01) {
+      el.style.opacity = "";
+      el.style.filter = "";
+      el.style.maskImage = "";
+      el.style.webkitMaskImage = "";
+      return;
+    }
+    if (cardP >= 0.78) {
+      target.cleared = true;
+      el.style.opacity = "0";
+      el.style.visibility = "hidden";
+      el.style.filter = "";
+      el.style.maskImage = "";
+      el.style.webkitMaskImage = "";
+      return;
+    }
+    const outDissolve = smoothstep(0.06, 0.70, cardP);
+    const outFade = 1 - smoothstep(0.14, 0.76, cardP);
+    el.style.opacity = outFade.toFixed(3);
+    if (!target.opacityOnly) {
+      const blurPx = outDissolve * 10;
+      el.style.filter = blurPx > 0.1 ? `blur(${blurPx.toFixed(2)}px)` : "";
+      el.style.transform = `translate3d(0, ${(-7 * outDissolve).toFixed(2)}px, 0) scale(${(1 - 0.018 * outDissolve).toFixed(4)})`;
+      if (cardP > 0.12) {
+        const { radius, spine } = evalCardWaveMaskGeom(target.box, cardP, kScale);
+        const feather = (40 + 52 * outDissolve) * kScale;
+        const rxOuter = Math.max(2, (radius + spine) / 1.4 + feather / 1.4);
+        const ryOuter = Math.max(2, radius + feather);
+        const innerRatio = Math.max(0, Math.min(0.95, (radius - feather) / Math.max(1, radius + feather)));
+        const grad = `radial-gradient(${rxOuter.toFixed(1)}px ${ryOuter.toFixed(1)}px at 50% calc(100% - 80px), transparent 0%, transparent ${(innerRatio * 100).toFixed(1)}%, #000 100%)`;
+        el.style.maskImage = grad;
+        el.style.webkitMaskImage = grad;
+      }
+    }
+  }
+
+  function applyIncomingLiveDom(target, cardP, kScale = 1, sakuraIncoming = [], isHero = false) {
+    if (target.cleared || !target.el.isConnected) return;
+    const el = target.el;
+    if (cardP <= 0.11) {
+      if (el.style.visibility !== "hidden") el.style.visibility = "hidden";
+      if (el.style.opacity !== "") el.style.opacity = "";
+      return;
+    }
+    if (el.style.visibility !== "visible") el.style.visibility = "visible";
+    if (el.style.opacity !== "") el.style.opacity = "";
+    if (el.style.pointerEvents === "none" && cardP >= 0.65) {
+      el.style.pointerEvents = "";
+    }
+
+    const { radius, spine, h } = evalCardWaveMaskGeom(target.box, cardP, kScale);
+    const feather = 46 * kScale;
+    const rxOuter = Math.max(2, (radius + spine) / 1.4 + feather / 1.4);
+    const ryOuter = Math.max(2, radius + feather);
+    const innerRatio = Math.max(0, Math.min(0.98, (radius - feather) / Math.max(1, radius + feather)));
+    const liftEase = 1 - Math.pow(1 - Math.min(1, h / 0.72), 2.4);
+    const rxIn = rxOuter * innerRatio;
+    const ryIn = ryOuter * innerRatio;
+    const coversWithShadow =
+      rxIn > 1 &&
+      ryIn > 1 &&
+      Math.hypot((target.box.width * 0.5 + 76) / rxIn, (target.box.height + 76) / ryIn) <= 1.0;
+
+    if (cardP >= 0.94 || (coversWithShadow && liftEase >= 0.995)) {
+      target.cleared = true;
+      resetTargetWarpStyles(el, target.opacityOnly);
+      if (isHero) {
+        for (const sDeco of sakuraIncoming) {
+          if (!sDeco.cleared) {
+            sDeco.cleared = true;
+            resetTargetWarpStyles(sDeco.el, true);
+          }
+        }
+      }
+      return;
+    }
+
+    if (!target.opacityOnly) {
+      const grad = `radial-gradient(${rxOuter.toFixed(1)}px ${ryOuter.toFixed(1)}px at 50% calc(100% - 80px), #000 0%, #000 ${(innerRatio * 100).toFixed(1)}%, transparent 100%)`;
+      el.style.maskImage = grad;
+      el.style.webkitMaskImage = grad;
+      el.style.transform =
+        liftEase >= 0.999
+          ? ""
+          : `translate3d(0, ${(10 * (1 - liftEase)).toFixed(2)}px, 0) scale(${(0.986 + 0.014 * liftEase).toFixed(4)})`;
+    }
+    if (isHero && cardP >= 0.42) {
+      const sa = Math.min(1, (cardP - 0.42) / 0.4);
+      for (const sDeco of sakuraIncoming) {
+        if (sDeco.el.isConnected && !sDeco.cleared) {
+          sDeco.el.style.visibility = "visible";
+          sDeco.el.style.opacity = (sa * 0.92).toFixed(3);
+        }
+      }
+    }
+  }
+
   function cleanup() {
     lotusScene?.setCardTransitionActive?.(false);
+    waveFxInst?.clearCardWaves(0);
     if (!active) return;
     const cur = active;
     active = null;
     cur.cancelled = true;
-    if (cur.revealRaf) {
-      cancelAnimationFrame(cur.revealRaf);
-      cur.revealRaf = 0;
-    }
     if (cur.fallbackRaf) {
       cancelAnimationFrame(cur.fallbackRaf);
       cur.fallbackRaf = 0;
@@ -669,14 +809,9 @@ const cardWarpCtrl = (() => {
     mode = "card-vertical",
     cardRadius = 18,
     intensity = 0.9,
-    isGridOnly = false,
-    singleScreen = false,
-    burnMode = !singleScreen,
   }) {
     cleanup();
     const seq = ++warpSeq;
-    const startScrollTop = getPortfolioScrollTop();
-    const isBurn = Boolean(burnMode && !singleScreen);
 
     // Batch ALL resting DOM geometry reads ONCE before touching visibility or inline style
     const outgoingTargets = outgoingEls
@@ -689,86 +824,15 @@ const cardWarpCtrl = (() => {
     const incomingTargets = incomingEls
       .map((el) => {
         const box = measureRestingBox(el);
-        return box
-          ? {
-              el,
-              box,
-              opacityOnly: el.classList.contains("sakura-deco"),
-              cleared: false,
-              rank: 0,
-              forgeProgress: 0,
-              forgeDy: 0,
-              forgeScale: 1,
-            }
-          : null;
+        return box ? { el, box, opacityOnly: el.classList.contains("sakura-deco"), cleared: false } : null;
       })
       .filter(Boolean);
 
-    if (isBurn && incomingTargets.length > 0) {
-      const { rowCount: inRows } = assignBottomUpRows(incomingTargets, (t) => t.box, (t) => t.el);
-      const inRowStepMs = inRows > 1 ? Math.min(165, 450 / (inRows - 1)) : 0;
-      for (const t of incomingTargets) {
-        t.revealDelayMs = (t.rowIndex || 0) * inRowStepMs;
-      }
-    }
-
-    const cachedOutgoingEntries = sdfOutgoingEls
-      .map((el) => {
-        const twin = outgoingTargets.find((t) => t.el === el || t.el.contains(el));
-        const box = twin?.box || measureRestingBox(el);
-        if (!box) return null;
-        return {
-          el,
-          ...box,
-          radius: measureWarpRadius(el, box),
-          weightFn: () => {
-            if (state.cancelled) return 0;
-            if (state.hasOpticalWarp) return 1;
-            if (!el.isConnected) return 0;
-            return twin?.cleared ? 0 : 1;
-          },
-        };
-      })
-      .filter(Boolean);
-
-    if (isBurn && cachedOutgoingEntries.length > 0) {
-      const { rowCount: outRows } = assignBottomUpRows(cachedOutgoingEntries, (entry) => entry, (entry) => entry.el);
-      const outRowStepMs = outRows > 1 ? Math.min(160, 420 / (outRows - 1)) : 0;
-      for (const entry of cachedOutgoingEntries) {
-        entry.burnDelayMs = (entry.rowIndex || 0) * outRowStepMs;
-      }
-    }
-
-    const cachedIncomingBoxes = sdfIncomingEls
-      .map((el) => {
-        const twin = incomingTargets.find((t) => t.el === el);
-        const box = twin?.box || measureRestingBox(el);
-        if (!box) return null;
-        return {
-          el,
-          ...box,
-          radius: measureWarpRadius(el, box),
-          stateFn: isBurn
-            ? () => {
-                if (state.cancelled || !state.hasOpticalWarp || !twin) return null;
-                return { p: twin.forgeProgress, dy: twin.forgeDy, scale: twin.forgeScale };
-              }
-            : null,
-        };
-      })
-      .filter(Boolean);
-
+    const sakuraIncoming = incomingTargets.filter((t) => t.opacityOnly);
     const state = {
       seq,
       cancelled: false,
-      hasOpticalWarp: false,
-      swappedOutDom: false,
-      waveDone: false,
-      revealDone: incomingTargets.length === 0,
-      revealStartMs: null,
-      revealRaf: 0,
       fallbackRaf: 0,
-      startScrollTop,
       outgoingRoot,
       incomingRoot,
       gridStage,
@@ -778,133 +842,94 @@ const cardWarpCtrl = (() => {
     };
     active = state;
 
-    const viewH = Math.max(1, window.innerHeight);
-    const outBoxesAll = [...outgoingTargets.map((t) => t.box), ...cachedOutgoingEntries];
-    const outBoxesVisible = outBoxesAll.filter((b) => b.top + b.height >= -40 && b.top <= viewH + 40);
-    const outgoingUnionBox = getUnionBounds(outBoxesVisible.length > 0 ? outBoxesVisible : outBoxesAll);
-    const unionBox = isBurn
-      ? outgoingUnionBox
-      : getUnionBounds([
-          ...outBoxesAll,
-          ...incomingTargets.map((t) => t.box),
-          ...cachedIncomingBoxes,
-        ]);
-    const capFn = innerInst?.captureWarpTarget;
-    const tabClass = activeTab === "tools" || activeTab === "works" ? "portfolio-view-catalog" : "";
-    // A burning/heat-warped outgoing card only needs 0.9x CSS pixels
-    const snapDpr = isBurn ? Math.min(window.devicePixelRatio || 1, 0.9) : Math.min(window.devicePixelRatio || 1, 1.25);
+    const cachedOutgoingEntries = sdfOutgoingEls
+      .map((el) => {
+        const twin = outgoingTargets.find((t) => t.el === el || t.el.contains(el));
+        const box = twin?.box || measureRestingBox(el);
+        if (!box) return null;
+        return {
+          el,
+          twin,
+          ...box,
+          radius: measureWarpRadius(el, box),
+          weightFn: () => (!state.cancelled && el.isConnected && !twin?.cleared ? 1 : 0),
+          onProgress: (cardP, kScale) => {
+            if (state.cancelled || active !== state) return;
+            if (twin) applyOutgoingLiveDom(twin, cardP, kScale);
+            for (const t of state.outgoingTargets) {
+              if (t.opacityOnly && !t.cleared) applyOutgoingLiveDom(t, cardP, kScale);
+            }
+            if (state.outgoingRoot && state.outgoingTargets.every((t) => t.cleared || !t.el.isConnected)) {
+              unwrapOutgoingDom(state);
+            }
+          },
+        };
+      })
+      .filter(Boolean);
 
-    const prepIncomingFrostedTargets = () => {
-      for (const t of state.incomingTargets) {
-        const hw = t.box.width * 0.5;
-        const hh = t.box.height * 0.5;
-        t.fromBottom = true;
-        t.igLocalX = hw;
-        t.igLocalY = hh;
-        t.maxSpan = Math.max(40, Math.hypot(hw, hh));
-        t.forgeProgress = 0;
-        t.forgeDy = t.opacityOnly ? 0 : 10;
-        t.forgeScale = t.opacityOnly ? 1 : 0.975;
-        t.el.classList.add("is-warping-card");
-        t.el.style.opacity = "0";
-        t.el.style.pointerEvents = "none";
+    if (cachedOutgoingEntries.length > 0) {
+      const { rowCount: outRows } = assignBottomUpRows(cachedOutgoingEntries, (entry) => entry, (entry) => entry.el);
+      const outRowStepMs = outRows > 1 ? Math.min(115, 320 / (outRows - 1)) : 0;
+      for (const entry of cachedOutgoingEntries) {
+        const delayMs = (entry.rowIndex || 0) * outRowStepMs;
+        entry.waveDelayMs = delayMs;
+        if (entry.twin) entry.twin.waveDelayMs = delayMs;
       }
-    };
-
-    const startBurnReveal = () => {
-      if (state.cancelled || active !== state || state.revealStartMs !== null) return;
-      if (state.incomingTargets.length === 0) {
-        state.revealDone = true;
-        if (state.waveDone) cleanup();
-        return;
+      for (const t of outgoingTargets) {
+        if (!Number.isFinite(t.waveDelayMs)) t.waveDelayMs = 0;
       }
-      state.revealStartMs = performance.now();
-      const tickReveal = (now) => {
-        state.revealRaf = 0;
-        if (state.cancelled || active !== state) return;
-        if (document.hidden || motionPaused || reducedMotionMQ.matches) {
-          cleanup();
-          return;
-        }
-        const elapsed = now - state.revealStartMs;
-        let allDone = true;
-        for (const t of state.incomingTargets) {
-          if (t.cleared || !t.el.isConnected) continue;
-          const cardElapsed = elapsed - (t.revealDelayMs || 0);
-          if (cardElapsed <= 0) {
-            allDone = false;
-            continue;
-          }
-          if (cardElapsed >= 460) {
-            const tailP = (cardElapsed - 460) / 120;
-            t.forgeProgress = 1 + Math.min(0.24, Math.max(0, tailP) * 0.24);
-            t.forgeDy = 0;
-            t.forgeScale = 1;
-            if (!t.domSettled) {
-              t.domSettled = true;
-              resetTargetWarpStyles(t.el, t.opacityOnly);
-            }
-            if (tailP >= 1) {
-              t.cleared = true;
-            } else {
-              allDone = false;
-            }
-            continue;
-          }
-          allDone = false;
-          const u = Math.min(1, Math.max(0, cardElapsed / 460));
-          const ease = 1 - Math.pow(1 - u, 1.9);
-          t.forgeProgress = ease;
-          t.forgeDy = t.opacityOnly ? 0 : (t.fromBottom ? 10 : -8) * (1 - ease);
-          t.forgeScale = t.opacityOnly ? 1 : 0.975 + 0.025 * ease;
-          t.el.style.opacity = t.opacityOnly ? ease.toFixed(3) : "1";
-          if (!t.opacityOnly) {
-            const M_PAD = 64;
-            const crestR = -20 + ease * (t.maxSpan + 108);
-            const r0 = Math.max(0, crestR - 34).toFixed(1);
-            const r1 = Math.max(1, crestR + 18).toFixed(1);
-            const cx = (t.igLocalX + M_PAD).toFixed(1);
-            const cy = (t.igLocalY + M_PAD).toFixed(1);
-            const maskStr = `radial-gradient(circle at ${cx}px ${cy}px, #000 ${r0}px, transparent ${r1}px)`;
-            if (!t.maskBoxInit) {
-              t.maskBoxInit = true;
-              const maskW = `${(t.box.width + M_PAD * 2).toFixed(1)}px ${(t.box.height + M_PAD * 2).toFixed(1)}px`;
-              const maskPos = `-${M_PAD}px -${M_PAD}px`;
-              t.el.style.maskClip = "no-clip";
-              t.el.style.webkitMaskClip = "no-clip";
-              t.el.style.maskOrigin = "border-box";
-              t.el.style.webkitMaskOrigin = "border-box";
-              t.el.style.maskPosition = maskPos;
-              t.el.style.webkitMaskPosition = maskPos;
-              t.el.style.maskSize = maskW;
-              t.el.style.webkitMaskSize = maskW;
-              t.el.style.maskRepeat = "no-repeat";
-              t.el.style.webkitMaskRepeat = "no-repeat";
-            }
-            t.el.style.maskImage = maskStr;
-            t.el.style.webkitMaskImage = maskStr;
-            t.el.style.transform = `translate3d(0, ${t.forgeDy.toFixed(2)}px, 0) scale(${t.forgeScale.toFixed(4)})`;
-          }
-          if (u >= 0.55 && t.el.style.pointerEvents === "none") {
-            t.el.style.pointerEvents = "";
-          }
-        }
-        if (allDone) {
-          state.revealDone = true;
-          if (state.waveDone) cleanup();
-        } else {
-          state.revealRaf = requestAnimationFrame(tickReveal);
-        }
-      };
-      state.revealRaf = requestAnimationFrame(tickReveal);
-    };
+    }
 
-    const startTwoBeatFallback = () => {
+    const cachedIncomingBoxes = sdfIncomingEls
+      .map((el) => {
+        const twin = incomingTargets.find((t) => t.el === el);
+        const box = twin?.box || measureRestingBox(el);
+        if (!box) return null;
+        const isHero = el.classList?.contains("hero-card");
+        return {
+          el,
+          twin,
+          ...box,
+          radius: measureWarpRadius(el, box),
+          onProgress: twin
+            ? (cardP, kScale) => {
+                if (state.cancelled || active !== state) return;
+                applyIncomingLiveDom(twin, cardP, kScale, sakuraIncoming, isHero);
+              }
+            : null,
+        };
+      })
+      .filter(Boolean);
+
+    const baseLeadMs = cachedOutgoingEntries.length > 0 ? 140 : 0;
+    if (cachedIncomingBoxes.length > 0) {
+      const { rowCount: inRows } = assignBottomUpRows(cachedIncomingBoxes, (b) => b, (b) => b.el);
+      const inRowStepMs = inRows > 1 ? Math.min(125, 360 / (inRows - 1)) : 0;
+      for (const b of cachedIncomingBoxes) {
+        const delayMs = baseLeadMs + (b.rowIndex || 0) * inRowStepMs;
+        b.waveDelayMs = delayMs;
+        if (b.twin) b.twin.waveDelayMs = delayMs;
+      }
+      if (incomingTargets.length > 0) {
+        assignBottomUpRows(incomingTargets, (t) => t.box, (t) => t.el);
+        for (const t of incomingTargets) {
+          if (!Number.isFinite(t.waveDelayMs)) t.waveDelayMs = baseLeadMs + (t.rowIndex || 0) * inRowStepMs;
+        }
+      }
+    }
+
+    for (const t of outgoingTargets) t.el.classList.add("is-warping-card");
+    for (const t of incomingTargets) {
+      t.el.classList.add("is-warping-card");
+      t.el.style.visibility = "hidden";
+      t.el.style.pointerEvents = "none";
+      if (t.opacityOnly) t.el.style.opacity = "0";
+    }
+
+    const startLiveDomFallback = () => {
       if (state.cancelled || active !== state || state.fallbackRaf) return;
-      for (const t of state.outgoingTargets) {
-        t.el.classList.add("is-warping-card");
-      }
       const startAt = performance.now();
+      const kEst = Math.min(1.65, Math.max(0.68, Math.sqrt((window.innerWidth * window.innerHeight) / (393 * 852))));
       const tickFallback = (now) => {
         state.fallbackRaf = 0;
         if (state.cancelled || active !== state) return;
@@ -912,18 +937,26 @@ const cardWarpCtrl = (() => {
           cleanup();
           return;
         }
-        const p = Math.min(1, (now - startAt) / 220);
-        const s = p * p * (3 - 2 * p);
+        const elapsed = now - startAt;
+        let allDone = true;
         for (const t of state.outgoingTargets) {
           if (t.cleared || !t.el.isConnected) continue;
-          t.el.style.opacity = (1 - s).toFixed(3);
-          if (!t.opacityOnly) {
-            t.el.style.transform = `translate3d(0, ${(-8 * s).toFixed(2)}px, 0) scale(${(1 - 0.024 * s).toFixed(4)})`;
-          }
+          const p = Math.max(0, (elapsed - (t.waveDelayMs || 0)) / 760);
+          applyOutgoingLiveDom(t, p, kEst);
+          if (!t.cleared) allDone = false;
         }
-        if (p >= 1) {
+        if (state.outgoingRoot && state.outgoingTargets.every((t) => t.cleared || !t.el.isConnected)) {
           unwrapOutgoingDom(state);
-          startBurnReveal();
+        }
+        for (const t of state.incomingTargets) {
+          if (t.cleared || !t.el.isConnected) continue;
+          if (t.opacityOnly) continue;
+          const p = Math.max(0, (elapsed - (t.waveDelayMs || 0)) / 760);
+          applyIncomingLiveDom(t, p, kEst, sakuraIncoming, t.el.classList?.contains("hero-card"));
+          if (!t.cleared) allDone = false;
+        }
+        if (allDone) {
+          cleanup();
         } else {
           state.fallbackRaf = requestAnimationFrame(tickFallback);
         }
@@ -931,207 +964,41 @@ const cardWarpCtrl = (() => {
       state.fallbackRaf = requestAnimationFrame(tickFallback);
     };
 
-    if (isBurn) {
-      // Keep incomingRoot laid out (no visibility: hidden) so live backdrop-filter blur stays active from frame 1
-      prepIncomingFrostedTargets();
-    } else {
-      if (!singleScreen && state.incomingRoot?.style) {
-        state.incomingRoot.style.visibility = "hidden";
-      }
-      if (!capFn || !unionBox) {
-        for (const t of state.incomingTargets) {
-          t.el.classList.add("is-warping-card");
-          t.el.style.opacity = "0";
-          if (!t.opacityOnly) t.el.style.transform = "translate3d(0, 8px, 0) scale(0.976)";
-        }
-        for (const t of state.outgoingTargets) {
-          t.el.classList.add("is-warping-card");
-        }
-      }
-    }
-
-    const launchWave = (fx, leavingSnap) => {
+    const launchWave = (fx) => {
       if (state.cancelled || active !== state || seq !== warpSeq) return;
       lotusScene?.setCardTransitionActive?.(true);
-      const opticalReady = Boolean(leavingSnap?.canvas && (singleScreen || isBurn));
-      state.hasOpticalWarp = opticalReady;
-
-      if (!opticalReady && !isBurn && state.incomingRoot?.style) {
-        state.incomingRoot.style.visibility = "";
-        for (const t of state.incomingTargets) {
-          t.el.classList.add("is-warping-card");
-          t.el.style.opacity = "0";
-          if (!t.opacityOnly) t.el.style.transform = "translate3d(0, 8px, 0) scale(0.976)";
-        }
-        for (const t of state.outgoingTargets) {
-          t.el.classList.add("is-warping-card");
-        }
-      }
-
-      if (isBurn && !opticalReady) {
-        startTwoBeatFallback();
-      }
-
-      fx.clearCardWaves(opticalReady ? 0 : 90);
+      fx.clearCardWaves(0);
       fx.trigger({
         mode,
         originX: origin.x,
         originY: origin.y,
         cachedIncomingBoxes,
         cachedOutgoingEntries,
-        leavingSnap: opticalReady ? leavingSnap : null,
-        singleScreen: opticalReady && singleScreen,
-        burnMode: opticalReady && isBurn,
+        perCardWave: true,
         scrollEl: portfolioScroll,
         cardRadius,
         intensity,
-        onFrame({ phase, burnProgress = 0, screenAlpha = 0, radius, spine = 0, originX, originY, squash, gravity, done }) {
+        onFrame({ done }) {
           if (state.cancelled || active !== state) return;
-          if (done || phase === "done") {
-            state.waveDone = true;
-            if (isBurn) {
-              if (!state.hasOpticalWarp) {
-                if (state.revealStartMs !== null && !state.revealDone) return;
-                if (state.fallbackRaf) return;
-              } else if (state.revealStartMs !== null && !state.revealDone && !document.hidden && !motionPaused && !reducedMotionMQ.matches) {
-                return;
-              }
-            }
-            cleanup();
-            return;
-          }
-
-          if (isBurn && state.hasOpticalWarp) {
-            if (!state.swappedOutDom) {
-              state.swappedOutDom = true;
-              unwrapOutgoingDom(state);
-            }
-            if (burnProgress >= 0.44 && state.revealStartMs === null) {
-              startBurnReveal();
-            }
-            return;
-          }
-
-          if (isBurn) {
-            // 2-beat DOM fallback is already driven cleanly by startTwoBeatFallback()
-            return;
-          }
-
-          if (state.hasOpticalWarp) {
-            if (!state.swappedOutDom) {
-              state.swappedOutDom = true;
-              unwrapOutgoingDom(state);
-              if (singleScreen && state.incomingRoot?.style) {
-                state.incomingRoot.style.visibility = "hidden";
-              }
-            }
-
-            if (phase === "settle") {
-              if (state.incomingRoot?.style) {
-                state.incomingRoot.style.visibility = "";
-              }
-              // Keep composite over 80%-opaque frosted glass locked at exact 0.80 alpha
-              const s = Math.max(0, Math.min(1, screenAlpha));
-              const liveOp = ((1 - s) / Math.max(0.2, 1 - 0.8 * s)).toFixed(3);
-              for (const t of state.incomingTargets) {
-                if (t.el.isConnected) t.el.style.opacity = liveOp;
-              }
-            }
-            return;
-          }
-
-          // Fallback path for non-burn transitions (compositor opacity + transform crossfade)
-          const scrollDy = getPortfolioScrollTop() - state.startScrollTop;
-
-          if (phase === "anticipation") {
-            const pullMag = Math.min(7, Math.max(0, gravity * 0.28));
-            for (const t of state.outgoingTargets) {
-              if (t.opacityOnly || !t.el.isConnected) continue;
-              const cx = t.box.left + t.box.width * 0.5;
-              const cy = t.box.top - scrollDy + t.box.height * 0.5;
-              const dx = originX - cx;
-              const dy = originY - cy;
-              const dist = Math.max(1, Math.hypot(dx, dy));
-              const px = (dx / dist) * pullMag;
-              const py = (dy / dist) * pullMag;
-              t.el.style.transform = `translate3d(${px.toFixed(2)}px, ${py.toFixed(2)}px, 0) scale(0.992)`;
-            }
-            return;
-          }
-
-          const band = 56;
-          const sqX = Math.max(0.6, squash || 1);
-          const effSpine = (spine || 0) * 0.85;
-          let anyOutgoingAlive = false;
-
-          for (const t of state.outgoingTargets) {
-            if (t.cleared || !t.el.isConnected) continue;
-            const { minD, maxCornerD } = evalCardDistances(t.box, scrollDy, originX, originY, effSpine, sqX);
-            const span = Math.max(24, maxCornerD - minD + band * 2);
-            const rawP = (radius - (minD - band)) / span;
-
-            if (rawP >= 1) {
-              t.cleared = true;
-              t.el.style.opacity = "0";
-              if (!t.opacityOnly) t.el.style.transform = "";
-              continue;
-            }
-            anyOutgoingAlive = true;
-            if (rawP <= 0) continue;
-
-            const s = rawP * rawP * (3 - 2 * rawP);
-            t.el.style.opacity = (1 - s).toFixed(3);
-            if (!t.opacityOnly) {
-              t.el.style.transform = `translate3d(0, ${(-6 * s).toFixed(2)}px, 0) scale(${(1 - 0.024 * s).toFixed(4)})`;
-            }
-          }
-
-          if (!anyOutgoingAlive && state.outgoingRoot) {
-            unwrapOutgoingDom(state);
-          }
-
-          for (const t of state.incomingTargets) {
-            if (t.cleared || !t.el.isConnected) continue;
-            const { minD, maxCornerD } = evalCardDistances(t.box, scrollDy, originX, originY, effSpine, sqX);
-            const span = Math.max(24, maxCornerD - minD + band * 2);
-            const rawP = (radius - (minD - band)) / span;
-
-            if (rawP >= 1) {
-              t.cleared = true;
-              resetTargetWarpStyles(t.el, t.opacityOnly);
-              continue;
-            }
-            if (rawP <= 0) {
-              t.el.style.opacity = "0";
-              continue;
-            }
-
-            const s = rawP * rawP * (3 - 2 * rawP);
-            t.el.style.opacity = s.toFixed(3);
-            if (!t.opacityOnly) {
-              t.el.style.transform = `translate3d(0, ${(8 * (1 - s)).toFixed(2)}px, 0) scale(${(0.976 + 0.024 * s).toFixed(4)})`;
-            }
-          }
+          if (done) cleanup();
         },
       });
     };
 
-    const fxPromise = waveFxInst ? Promise.resolve(waveFxInst) : loadWaveFx();
-    const snapPromise = capFn && unionBox && (singleScreen || isBurn)
-      ? capFn(singleScreen ? incomingRoot : outgoingRoot, unionBox, { dpr: snapDpr, isGridOnly, tabClass })
-      : Promise.resolve(null);
-
-    Promise.all([fxPromise, snapPromise])
-      .then(([fx, leavingSnap]) => {
-        launchWave(fx, leavingSnap);
-      })
-      .catch(() => cleanup());
+    if (waveFxInst) {
+      launchWave(waveFxInst);
+    } else {
+      loadWaveFx()
+        .then(launchWave)
+        .catch(startLiveDomFallback);
+    }
   }
 
   return { cleanup, start };
 })();
 
 btnLangToggle?.addEventListener("click", (e) => {
+  if (stage === "open" && isNavLocked()) return;
   const canWarp = stage === "open" && innerInst && !reducedMotionMQ.matches && !motionPaused;
   const oldView = canWarp ? portfolioMain?.querySelector(".portfolio-view-inner") : null;
   let outgoingClone = null;
@@ -1141,6 +1008,7 @@ btnLangToggle?.addEventListener("click", (e) => {
   if (oldView) {
     clearBloomEntering();
     cardWarpCtrl.cleanup();
+    discoverWarpTargets(oldView, { includeChrome: true });
     const oldScroll = getPortfolioScrollTop();
     outgoingClone = oldView.cloneNode(true);
     stripDuplicateIds(outgoingClone);
@@ -1174,9 +1042,10 @@ btnLangToggle?.addEventListener("click", (e) => {
         sdfOutgoingEls,
         sdfIncomingEls: sdfIn,
         origin: { x: ox, y: oy },
-        mode: "card-center",
+        mode: "card-vertical",
         intensity: 0.78,
       });
+      lockNavSwitching(NAV_REJECT_MS);
       requestAnimationFrame(() => innerInst?.uiFx.syncNavPill(false));
     } else {
       const cardEls = getActiveCardElements(portfolioMain, activeTab);
@@ -1255,6 +1124,7 @@ function wireRenderedViewInteractions(inner) {
     if (oldGrid) {
       clearBloomEntering();
       cardWarpCtrl.cleanup();
+      discoverWarpTargets(oldGrid, { gridOnly: true });
       oldGridTop = oldGrid.getBoundingClientRect().top;
       outgoingGrid = oldGrid.cloneNode(true);
       stripDuplicateIds(outgoingGrid);
@@ -1295,7 +1165,6 @@ function wireRenderedViewInteractions(inner) {
         mode: "card-vertical",
         cardRadius: isUse ? 16 : 18,
         intensity: 0.86,
-        isGridOnly: true,
       });
       lockNavSwitching(NAV_REJECT_MS);
     }
@@ -1372,18 +1241,20 @@ function wireRenderedViewInteractions(inner) {
     const ox = e?.clientX || (firstBox ? firstBox.left + firstBox.width * 0.5 : window.innerWidth * 0.5);
     const oy = e?.clientY || (firstBox ? firstBox.bottom - 36 : window.innerHeight * 0.6);
     if (viewInner && cardEls.length > 0 && !reducedMotionMQ.matches && !motionPaused) {
-      cardWarpCtrl.start({
-        incomingRoot: viewInner,
-        outgoingEls: [],
-        incomingEls: getDomWarpTargets(viewInner, { tab: activeTab }),
-        sdfOutgoingEls: [],
-        sdfIncomingEls: cardEls,
-        origin: { x: ox, y: oy },
-        mode: "card-center",
-        cardRadius: 18,
-        intensity: 0.78,
-        singleScreen: true,
-      });
+      const fire = (fx) => {
+        if (stage !== "open" || motionPaused || reducedMotionMQ.matches) return;
+        fx.clearCardWaves(90);
+        fx.trigger({
+          mode: "card-center",
+          originX: ox,
+          originY: oy,
+          cardEls,
+          scrollEl: portfolioScroll,
+          intensity: 0.78,
+        });
+      };
+      if (waveFxInst) fire(waveFxInst);
+      else loadWaveFx().then(fire).catch(() => {});
     }
   }
 
@@ -1434,11 +1305,7 @@ function renderActiveView({ immediateFilterPill = true, bloomEnter = false } = {
 
     const viewInner = portfolioMain.querySelector(".portfolio-view-inner");
     if (viewInner) {
-      const targets = Array.from(
-        viewInner.querySelectorAll(
-          ".hero-card, .sakura-deco, .widget-card, .section-head-centered, .filter-pills, .use-card, .work-card, .glass-panel, .link-row-card"
-        )
-      );
+      const targets = discoverWarpTargets(viewInner, { gridOnly: false, includeChrome: true });
       const measured = targets
         .map((el) => {
           const box = measureRestingBox(el);
@@ -1461,7 +1328,6 @@ function renderActiveView({ immediateFilterPill = true, bloomEnter = false } = {
   }
 
   inner.attachImageFallbacks(portfolioMain);
-  inner.warmSnapshotAssets?.(portfolioMain);
   wireRenderedViewInteractions(inner);
   inner.uiFx.syncFilterPills(portfolioMain, immediateFilterPill);
   inner.vitalsCtrl.syncLifecycle();
@@ -1530,6 +1396,7 @@ async function navigateTo(nextTab, updateHash = true, triggerEvent = null) {
   clearTimeout(bloomCardTimer);
   bloomCardTimer = 0;
   clearBloomEntering();
+  if (stage === "open") openSeq++;
 
   const prevTab = activeTab;
   const canAnimateWave = stage === "open" && !reducedMotionMQ.matches && !motionPaused;
@@ -1540,6 +1407,7 @@ async function navigateTo(nextTab, updateHash = true, triggerEvent = null) {
 
   if (existingView) {
     cardWarpCtrl.cleanup();
+    discoverWarpTargets(existingView, { includeChrome: true });
     const prevScroll = getPortfolioScrollTop();
     outgoingClone = existingView.cloneNode(true);
     stripDuplicateIds(outgoingClone);
@@ -1650,6 +1518,7 @@ function openPortfolio(updateHash = true) {
   clearTimeout(bloomCardTimer);
   bloomCardTimer = 0;
   clearBloomEntering();
+  if (stage === "open") openSeq++;
   clearNavLock();
   cardWarpCtrl.cleanup();
   lotusScene?.setCardTransitionActive?.(false);
@@ -1729,6 +1598,7 @@ function closeToIntro(restoreFocus = false, updateHash = true) {
   clearTimeout(bloomCardTimer);
   bloomCardTimer = 0;
   clearBloomEntering();
+  if (stage === "open") openSeq++;
   clearNavLock();
   cardWarpCtrl.cleanup();
   lotusScene?.setCardTransitionActive?.(false);

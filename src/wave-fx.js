@@ -1,9 +1,10 @@
 /**
- * Native WebGL2 Card-Confined Optical Wave, Burn-Out & Edge-Aura Engine.
+ * Native WebGL2 Card-Confined Optical Distortion Wave Engine (`libraries.dev/waves` port).
  *
- * Renders card-confined rounded-box distortion ripples (`singleScreen`), per-card
- * staggered Sakura-Ember burn-outs with trailing embers, Beat 2 live aurora crests,
- * and floating golden-ratio card sparkles.
+ * Renders per-card vertical refractive Distortion Waves rising from each card's own
+ * bottom edge with row-by-row bottom-up stagger, Oklab Sakura-Aurora iridescent
+ * wave bands, 7-lump organic perimeter rims, RGB chromatic aberration, dual-slot
+ * leaving/arriving DOM texture morphing, and rising golden-ratio starlight sparkles.
  *
  * Adapted wave field, Oklab color conversion, arc-length perimeter lumps, and
  * particle kinematics from `distortion-waves` (MIT License, Copyright (c) 2026
@@ -26,16 +27,16 @@ in vec2 vUv;
 out vec4 fragColor;
 
 const float PI = 3.14159265;
-const int MAX_CARDS = 24;
+const int MAX_CARDS = 48;
 const int LUMP_COUNT = 7;
 
 uniform vec2 uSize;        // viewport CSS size
 uniform float uTime;
-uniform vec4 uOrigin;      // xy: normalized origin (0..1), z: mode (0=radial, 1=vertical, 2=center), w: intensity
+uniform vec4 uOrigin;      // xy: normalized origin (0..1), z: mode (1=vertical, 2=center), w: intensity
 uniform vec4 uFlags;       // x: direction (0=out, 1=in), y: radial travel, z: crestFade, w: pointScale k
 uniform float uF[19];      // MIT wave state: ox, oy, spine, radius, squash, time, energy, swell, w, h, gravity, glow, clearR, rim, tilt, isRing, hold, launched, hairClearR
 uniform vec4 uCardRects[MAX_CARDS]; // cx, cy, hw, hh in CSS px
-uniform vec4 uCardMeta[MAX_CARDS];  // x: radiusPx, y: weight (0..1), z: role (0=outgoing, 1=incoming/steady), w: unused
+uniform vec4 uCardMeta[MAX_CARDS];  // x: radiusPx, y: weight (0..1), z: role (0=outgoing, 1=incoming/steady), w: perCardP
 uniform int uCardCount;
 uniform vec3 uPal[7];
 uniform vec3 uAhead;
@@ -44,99 +45,12 @@ uniform vec4 uWaveKnobs;   // x: lead, y: tail, z: strength, w: rimWidth
 uniform vec4 uRimKnobs;    // x: rimSoftness, y: uneven, z: pulse, w: hairWidth
 uniform vec2 uHairKnobs;   // x: hairOpacity, y: hairWhite
 uniform vec3 uLumps[LUMP_COUNT];
-
-uniform sampler2D uLeaving;
-uniform sampler2D uLeavingSoft;
-uniform sampler2D uLeavingSofter;
-uniform vec4 uLeavingRect;  // x, y, w, h in CSS px
-uniform vec4 uWarpFlags;    // x: mode (0=aura, 1=singleScreen warp, 2=burnOut), y: singleScreen flag, z: screenAlpha, w: crossHalfWidth
-uniform vec4 uLensKnobs;    // x: throws, y: lensAhead, z: lensBehind, w: splits
-uniform vec4 uPullKnobs;    // x: pullReach, y: splitReach, z: softAhead, w: softBehind
-uniform vec2 uSoftLevels;   // x: softLittle, y: softMost
-
-vec4 sampleScreen(vec2 at, float softAmt, float softerAmt) {
-  vec4 rect = uLeavingRect;
-  if (rect.z <= 1.0 || rect.w <= 1.0) return vec4(0.0);
-  vec2 own = at - rect.xy;
-  vec2 beyond = max(-own, own - rect.zw);
-  if (max(beyond.x, beyond.y) > 0.5) return vec4(0.0);
-  vec2 uv = clamp(own, vec2(0.5), rect.zw - 0.5) / rect.zw;
-  vec4 c = texture(uLeaving, uv);
-  if (softAmt > 0.001) c = mix(c, texture(uLeavingSoft, uv), softAmt);
-  if (softerAmt > 0.001) c = mix(c, texture(uLeavingSofter, uv), softerAmt);
-  return c;
-}
-
-vec4 splitScreen(vec2 at, vec2 splitVec, float softAmt, float softerAmt) {
-  if (dot(splitVec, splitVec) < 0.0225) {
-    return sampleScreen(at, softAmt, softerAmt);
-  }
-  vec4 far = sampleScreen(at - splitVec, softAmt, softerAmt);
-  vec4 near = sampleScreen(at - splitVec / 3.0, softAmt, softerAmt);
-  vec4 nearOther = sampleScreen(at + splitVec / 3.0, softAmt, softerAmt);
-  vec4 farOther = sampleScreen(at + splitVec, softAmt, softerAmt);
-  vec3 rgb =
-    far.rgb * vec3(0.55, 0.05, 0.0) +
-    near.rgb * vec3(0.35, 0.45, 0.1) +
-    nearOther.rgb * vec3(0.1, 0.45, 0.35) +
-    farOther.rgb * vec3(0.0, 0.05, 0.55);
-  float alpha = (far.a + farOther.a) * 0.2 + (near.a + nearOther.a) * 0.3;
-  return vec4(rgb, clamp(max(alpha, max(max(rgb.r, rgb.g), rgb.b)), 0.0, 1.0));
-}
-
-float hash21(vec2 p) {
-  p = fract(p * vec2(127.1, 311.7));
-  p += dot(p, p + 34.23);
-  return fract(p.x * p.y);
-}
-
-float vnoise2(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  float a = hash21(i);
-  float b = hash21(i + vec2(1.0, 0.0));
-  float c = hash21(i + vec2(0.0, 1.0));
-  float d = hash21(i + vec2(1.0, 1.0));
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-float fbmBurn(vec2 p) {
-  float v = 0.0;
-  float a = 0.56;
-  for (int i = 0; i < 3; i++) {
-    v += a * vnoise2(p);
-    p = p * 2.07 + vec2(13.1, -7.4);
-    a *= 0.5;
-  }
-  return v;
-}
-
-float fbmSmoke(vec2 p) {
-  return 0.65 * vnoise2(p) + 0.35 * vnoise2(p * 2.09 + vec2(11.3, -6.7));
-}
+uniform float uPerCardMode; // 0.0 = shared card wave, 1.0 = per-card vertical wave overlay
 
 float sdRoundedBox(vec2 p, vec2 b, float r) {
   float rr = min(r, min(b.x, b.y));
   vec2 q = abs(p) - b + vec2(rr);
   return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rr;
-}
-
-float starDustLayer(vec2 p, float scale, float t, float seedShift) {
-  vec2 g = p * scale;
-  vec2 id = floor(g);
-  vec2 gv = fract(g) - 0.5;
-  float r = hash21(id + seedShift);
-  if (r < 0.78) return 0.0;
-  vec2 jitter = vec2(hash21(id + 17.3 + seedShift), hash21(id + 43.9 + seedShift)) - 0.5;
-  vec2 d = gv - jitter * 0.58;
-  float dist2 = dot(d, d);
-  if (dist2 > 0.14) return 0.0;
-  float core = exp(-dist2 * 240.0);
-  float halo = exp(-dist2 * 46.0) * 0.24;
-  float cellWin = smoothstep(0.14, 0.04, dist2);
-  float twinkle = 0.36 + 0.64 * pow(0.5 + 0.5 * sin(t * (4.2 + r * 5.4) + r * 47.0), 1.5);
-  return (core + halo) * cellWin * twinkle * smoothstep(0.78, 0.99, r);
 }
 
 struct Field { float d; vec2 n; vec2 q; vec2 raw; float g; };
@@ -233,203 +147,227 @@ vec3 oklabToSRGB(vec3 c) {
   return mix(12.92 * lin, 1.055 * pow(lin, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), lin));
 }
 
+vec4 evalCardVerticalWave(
+  vec2 p,
+  vec2 cCenter,
+  vec2 cHalf,
+  float cRad,
+  float boxD,
+  float cardWgt,
+  float cardP,
+  bool isIncoming,
+  float intensity,
+  float kScale
+) {
+  float outDissolve = isIncoming ? 0.0 : smoothstep(0.06, 0.68, cardP);
+  if (!isIncoming && cardP >= 0.82) return vec4(0.0);
+
+  float cardMask = (1.0 - smoothstep(-0.75, 0.75, boxD)) * cardWgt;
+  float waveCardMask = isIncoming
+    ? cardMask
+    : (1.0 - smoothstep(-mix(0.75, 16.0 * kScale, outDissolve), mix(0.75, 18.0 * kScale, outDissolve), boxD)) * cardWgt;
+  if (waveCardMask <= 0.002 || cRad < 2.0) return vec4(0.0);
+
+  vec2 cOrig = vec2(cCenter.x, cCenter.y + cHalf.y);
+  float sq = 1.4;
+  float aRad = min(24.0 * kScale, min(cHalf.x, cHalf.y) * 0.24);
+  float baseSpine = max(0.0, cHalf.x * 0.88 - aRad);
+  float h = clamp((cardP - 0.12) / 0.88, 0.0, 1.0);
+  float moved = 1.0 - pow(1.0 - h, 2.35);
+  float B = smoothstep(0.0, 0.45, moved);
+  float spine = baseSpine * (1.0 - B);
+  float uIn = smoothstep(0.0, 0.12, cardP);
+  float maxR = length(vec2(max(0.0, cHalf.x - spine) * sq, cHalf.y * 2.0)) + 140.0 * kScale;
+  float radius = cardP < 0.12
+    ? aRad + 12.0 * kScale * (1.0 - uIn)
+    : aRad + (maxR - aRad) * moved;
+
+  vec2 raw = p - cOrig;
+  float mx = raw.x * sq;
+  vec2 v = vec2(max(abs(mx) - spine, 0.0), raw.y);
+  float l = max(length(v), 1e-3);
+  vec2 grad = vec2(v.x * sign(raw.x) * sq, v.y) / l;
+  float g = max(length(grad), 1e-3);
+  float swell = 14.0 * kScale * smoothstep(0.0, 0.28, moved) * (1.0 - smoothstep(0.62, 1.0, h));
+  float bend = 0.62 * sin(mx * 0.0085 + uTime * 1.45) + 0.38 * sin(mx * 0.0175 - uTime * 1.9 + 1.7);
+  float d = (l - radius) / g + swell * bend;
+
+  if (!isIncoming && cardP > 0.22 && d < -140.0 * kScale) {
+    return vec4(0.0);
+  }
+
+  float lead = uWaveKnobs.x;
+  float tail = uWaveKnobs.y;
+  float strength = uWaveKnobs.z;
+  float rimWidth = min(uWaveKnobs.w, min(cHalf.x, cHalf.y) * 0.42);
+  float rimSoftness = uRimKnobs.x;
+  float uneven = uRimKnobs.y;
+  float pulse = uRimKnobs.z;
+  float hairW = uRimKnobs.w;
+  float hairO = uHairKnobs.x;
+  float hairWhite = uHairKnobs.y;
+
+  float glow = (cardP < 0.12 ? 0.34 * uIn : 0.34 + 0.66 * smoothstep(0.0, 0.08, h))
+    * (1.0 - smoothstep(isIncoming ? 0.42 : 0.36, isIncoming ? 0.96 : 0.72, h));
+  float rawFade = isIncoming
+    ? (1.0 - smoothstep(0.46, 1.28, cardP))
+    : (1.0 - smoothstep(0.24, 0.68, cardP));
+  float endFade = rawFade * rawFade;
+  float rim = (isIncoming ? 0.86 : 0.32) * smoothstep(0.05, 0.20, cardP) * endFade;
+  float inset = max(-boxD, 0.0);
+  bool nearEdge = rim > 0.001 && inset < max(rimWidth * 2.2 * (1.0 + 1.9 * uneven), hairW * 0.5 + 1.2);
+
+  float along = raw.x * sq * 0.0068;
+  float lobes = 0.5 + 0.5 * sin(along * 1.3 + cardP * 3.0) * cos(along * 0.6 - cardP * 1.5 + 1.2);
+  float bandA = 0.0;
+  if (glow > 0.001 && d < lead) {
+    if (d >= 0.0) {
+      float kb = 1.0 - d / max(lead, 1.0);
+      bandA = kb * kb * kb * (kb * (kb * 6.0 - 15.0) + 10.0);
+    } else {
+      bandA = pow(1.0 - clamp(-d / max(tail * mix(0.6, 1.3, lobes), 1.0), 0.0, 1.0), 2.3);
+    }
+    bandA *= glow * strength * mix(0.62, 1.0, exp(-inset / 140.0)) * (isIncoming ? 1.0 : 0.78);
+  }
+
+  vec2 c = p - cCenter;
+  float aroundA = atan(c.y / max(cHalf.y * 2.0, 1.0), c.x / max(cHalf.x * 2.0, 1.0));
+  float rimA = 0.0;
+  float hairA = 0.0;
+  float shimmer = 0.5;
+  if (nearEdge) {
+    vec2 edge = perimeterAt(c, cHalf, cRad);
+    float thickness = uneven > 0.0 ? max(1.0 + (rimThickness(edge.x, edge.y) - 1.0) * uneven, 0.04) : 1.0;
+    float hk = inset / max(rimWidth * thickness, 0.5);
+    float hug = exp(-hk * hk);
+    float reached = 1.0 - smoothstep(-lead * 0.7, lead * 0.5, d);
+    float clearAmt = mix(aRad - rimSoftness, maxR + rimSoftness, smoothstep(0.58, 1.26, cardP));
+    float hairClearAmt = mix(aRad - rimSoftness, maxR + rimSoftness, smoothstep(0.64, 1.28, cardP));
+    float kept = smoothstep(-rimSoftness, rimSoftness, d + (radius - clearAmt) / g);
+    shimmer = 0.5 + 0.5 * sin(uTime * 3.4 - edge.x / edge.y * 4.0 * PI);
+    rimA = hug * reached * kept * rim * mix(1.0, 0.7 + 0.3 * shimmer, pulse);
+    if (hairW > 0.0) {
+      float line = 1.0 - smoothstep(hairW * 0.5, hairW * 0.5 + 0.75, inset);
+      float hairKept = smoothstep(-rimSoftness, rimSoftness, d + (radius - hairClearAmt) / g);
+      hairA = line * reached * hairKept * rim * hairO
+        * mix(0.5, 1.0, smoothstep(0.1, 1.5, thickness))
+        * mix(1.0, 0.55 + 0.45 * shimmer, pulse)
+        * (isIncoming ? 1.0 : 0.24 * endFade);
+    }
+  }
+
+  float a = 1.0 - (1.0 - bandA) * (1.0 - rimA);
+  float total = 1.0 - (1.0 - a) * (1.0 - hairA);
+  if (total <= 0.001) return vec4(0.0);
+
+  float crestWhiteAmt = 0.22 * exp(-pow((d + 7.0) / 22.0, 2.0));
+  float flow = 0.62 + along * 0.2 + uTime * 0.14 + d * 0.0015 + 0.05 * sin(raw.y * 0.009 + uTime);
+  vec3 lab = paletteAt(flow);
+  lab = mix(lab, uAhead, 0.50 * exp(-pow((d - 28.0) / 48.0, 2.0)));
+  lab = mix(lab, uBehind, 0.50 * exp(-pow((d + 78.0) / 68.0, 2.0)));
+  lab.x = mix(lab.x, lab.x * 0.76, 0.68);
+  lab.yz *= 1.38;
+  lab = mix(lab, vec3(0.99, 0.0, 0.0), crestWhiteAmt);
+
+  vec3 rimLab = paletteAt(aroundA / (2.0 * PI) + uTime * (0.12 + 0.25 * pulse) + inset * 0.0012);
+  rimLab.x = mix(rimLab.x, rimLab.x * 0.80, 0.62);
+  rimLab.yz *= 1.24;
+  lab = mix(lab, rimLab, rimA / (rimA + bandA + 1e-4));
+
+  vec3 rgb = oklabToSRGB(lab);
+  if (hairA > 0.0) {
+    vec3 hair = mix(oklabToSRGB(rimLab), vec3(1.0), hairWhite * (0.5 + 0.5 * shimmer));
+    rgb = (rgb * a * (1.0 - hairA) + hair * hairA) / total;
+  }
+
+  float noise = dither(gl_FragCoord.xy) * 2.0 / 255.0;
+  float waveA = clamp((total * intensity + noise) * waveCardMask, 0.0, isIncoming ? 0.78 : 0.50);
+  vec3 waveRgb = clamp(rgb + noise, 0.0, 1.0) * waveA;
+  return vec4(waveRgb, waveA);
+}
+
 void main() {
   float intensity = uOrigin.w;
-
-  // ---------------------------------------------------------------------------
-  // Modes 1 & 2: Strictly Card-Confined Optical Distortion Waves & Burns
-  // ---------------------------------------------------------------------------
   if (uCardCount <= 0) discard;
   vec2 p = vUv * uSize;
 
   float time = uF[5];
-  float energy = uF[6];
-  float gravity = uF[10];
   float glow = uF[11];
-  float launched = uF[17] > 0.5 ? 1.0 : 0.0;
-  float warpMode = uWarpFlags.x;
-  bool isBurn = warpMode > 1.5;
-  bool hasWarp = warpMode > 0.5;
+  bool isPerCard = uPerCardMode > 0.5;
   float kScale = max(uFlags.w, 0.5);
 
-  Field w;
-  float d = 0.0;
-  vec2 thrown = vec2(0.0);
-  vec4 seen = vec4(0.0);
-  float leavingAmt = 1.0;
-
-  if (!isBurn) {
-    w = fieldAt(p);
-    d = w.d;
-    if (hasWarp) {
-      float push = energy;
-      vec2 splitVec = vec2(0.0);
-      float softAmt = 0.0;
-      float softerAmt = 0.0;
-
-      if (push > 0.0 || gravity > 0.0) {
-        float lu = d / (d > 0.0 ? uLensKnobs.y : uLensKnobs.z);
-        float lFall = 1.0 + lu * lu;
-        vec2 out0 = w.n * push * uLensKnobs.x * (1.0 / (lFall * lFall));
-        vec2 fromOrig = p - vec2(uF[0], uF[1]);
-        float far = max(length(fromOrig), 1.0);
-        vec2 inward = fromOrig / far;
-        thrown = out0 - inward * gravity / (1.0 + far / max(uPullKnobs.x, 1.0));
-        splitVec = (out0 - inward * gravity / (1.0 + far / max(uPullKnobs.y, 1.0))) * uLensKnobs.w;
-
-        float across = d / (d > 0.0 ? uPullKnobs.z : uPullKnobs.w);
-        float softness = push * uSoftLevels.y * exp(-across * across);
-        softAmt = smoothstep(0.0, 1.0, softness / max(uSoftLevels.x, 0.1));
-        softerAmt = smoothstep(0.0, 1.0, (softness - uSoftLevels.x) / max(uSoftLevels.y - uSoftLevels.x, 0.1));
-      }
-
-      leavingAmt = (uWarpFlags.y > 0.5 || launched < 0.5) ? 1.0 : smoothstep(-uWarpFlags.w, uWarpFlags.w, d);
-      if (uWarpFlags.z > 0.002) {
-        vec2 sampleP = p - thrown;
-        seen = splitScreen(sampleP, splitVec, softAmt, softerAmt) * uWarpFlags.z;
-      }
-    }
-  } else {
-    // -------------------------------------------------------------------------
-    // Per-Element Staggered Sakura-Ember Burn-Out with Big Billowing Ember Trail
-    // -------------------------------------------------------------------------
+  if (isPerCard) {
     float outBoxD = 1e6;
     vec2 outCenter = vec2(0.0);
     vec2 outHalf = vec2(100.0);
-    float outMaxW = 0.0;
-    float outBurnP = 0.0;
-    float outIdx = 0.0;
+    float outRad = 18.0;
+    float outWgt = 0.0;
+    float outP = 0.0;
+
+    float inBoxD = 1e6;
+    vec2 inCenter = vec2(0.0);
+    vec2 inHalf = vec2(100.0);
+    float inRad = 18.0;
+    float inWgt = 0.0;
+    float inP = 0.0;
 
     for (int i = 0; i < MAX_CARDS; i++) {
       if (i >= uCardCount) break;
-      if (uCardMeta[i].z >= 0.5) continue;
       float wgt = uCardMeta[i].y;
       if (wgt <= 0.004) continue;
       float dCard = sdRoundedBox(p - uCardRects[i].xy, uCardRects[i].zw, uCardMeta[i].x);
-      if (dCard < outBoxD) {
-        outBoxD = dCard;
-        outCenter = uCardRects[i].xy;
-        outHalf = uCardRects[i].zw;
-        outMaxW = wgt;
-        outBurnP = uCardMeta[i].w;
-        outIdx = float(i);
-      }
-    }
-
-    if (outMaxW > 0.004 && outBoxD < 64.0 * kScale) {
-      float outShadowMask = (1.0 - smoothstep(2.0, 62.0, outBoxD)) * outMaxW;
-      if (outBurnP <= 0.001) {
-        seen = sampleScreen(p, 0.0, 0.0) * outShadowMask;
+      if (uCardMeta[i].z < 0.5) {
+        if (dCard < outBoxD) {
+          outBoxD = dCard;
+          outCenter = uCardRects[i].xy;
+          outHalf = uCardRects[i].zw;
+          outRad = uCardMeta[i].x;
+          outWgt = wgt;
+          outP = uCardMeta[i].w;
+        }
       } else {
-        vec2 igPt = outCenter;
-        float maxSpan = length(outHalf);
-        float nScale = 0.024 / kScale;
-        float burnNoise = fbmBurn(p * nScale + vec2(outIdx * 3.71, time * 1.95)) * 2.0 - 1.0;
-        float fineNoise = vnoise2(p * (nScale * 3.6) + vec2(time * 1.1, time * 2.7)) * 2.0 - 1.0;
-        float jagged = (burnNoise * 28.0 + fineNoise * 9.5) * kScale;
-
-        float frontDist = -24.0 * kScale + clamp(outBurnP, 0.0, 1.62) * (maxSpan + 118.0 * kScale);
-        float localDist = length(p - igPt);
-        float bd = (localDist - frontDist) + jagged;
-
-        if (bd > 46.0 * kScale) {
-          seen = sampleScreen(p, 0.0, 0.0) * outShadowMask;
-        } else if (bd < -260.0 * kScale) {
-          seen = vec4(0.0);
-        } else {
-          float cardIgnited = smoothstep(0.001, 0.03, outBurnP);
-          float smokeWisp = fbmSmoke(p * (0.015 / kScale) + vec2(outIdx * 2.1, time * 2.55));
-          vec2 sampleP = p;
-          vec2 splitVec = vec2(0.0);
-          float softAmt = 0.0;
-          float softerAmt = 0.0;
-
-          if (cardIgnited > 0.001) {
-            float lu = bd / (bd > 0.0 ? uLensKnobs.y : uLensKnobs.z);
-            float lFall = 1.0 + lu * lu;
-            vec2 fireN = localDist > 0.5 ? (p - igPt) / localDist : vec2(0.0, -1.0);
-            float localHeat = cardIgnited * exp(-max(bd, 0.0) / (58.0 * kScale)) * smoothstep(-18.0 * kScale, 8.0 * kScale, bd);
-            thrown = fireN * (localHeat * 18.0 * kScale * (1.0 / (lFall * lFall)));
-            thrown.y += burnNoise * 7.5 * kScale * localHeat;
-            splitVec = thrown * uLensKnobs.w;
-            float softness = localHeat * uSoftLevels.y;
-            softAmt = smoothstep(0.0, 1.0, softness / max(uSoftLevels.x, 0.1));
-            softerAmt = smoothstep(0.0, 1.0, (softness - uSoftLevels.x) / max(uSoftLevels.y - uSoftLevels.x, 0.1));
-            sampleP = p - thrown;
-          }
-
-          vec4 sLeave = splitScreen(sampleP, splitVec, softAmt, softerAmt);
-          vec4 sLeaveSoft = sampleScreen(sampleP, 0.72, 0.42);
-          float outCardMask = (1.0 - smoothstep(-1.5, 2.0, outBoxD)) * outMaxW;
-          float trailEndFade = 1.0 - smoothstep(1.08, 1.58, outBurnP);
-          float outTrailMask = (1.0 - smoothstep(-2.0, 26.0 * kScale, outBoxD)) * outMaxW * trailEndFade;
-          float matterFloor = mix(0.05, 0.34, smoothstep(0.0, 4.0, outBoxD));
-          float cardMatter = smoothstep(matterFloor, matterFloor + 0.22, max(sLeave.a, sLeaveSoft.a * 0.9));
-
-          // Char/singe only on the narrow unburned rim right ahead of this card's flame front
-          float charMask = cardIgnited * smoothstep(32.0 * kScale, 0.0, bd) * smoothstep(-6.0 * kScale, 5.0 * kScale, bd);
-          sLeave.rgb = mix(sLeave.rgb, vec3(0.26, 0.05, 0.15) * sLeave.a, charMask * outCardMask * 0.68);
-
-          float unburned = mix(1.0, smoothstep(-6.0 * kScale, 10.0 * kScale, bd), cardIgnited);
-          vec4 burnedLeave = sLeave * unburned * outShadowMask;
-
-          float behind = max(0.0, -bd);
-          float behindMask = smoothstep(7.0 * kScale, -3.0 * kScale, bd);
-          float emberActive = cardIgnited * outTrailMask * cardMatter * smoothstep(0.0, 0.08, outBurnP);
-
-          // 4-band Sakura-Ember Fire + Wide 160px Billowing Ash & Spark Wake
-          float emberCore  = exp(-pow((bd - 1.0 * kScale) / (3.2 * kScale), 2.0)) * (0.68 + 0.52 * clamp(burnNoise + 0.35, 0.0, 1.0));
-          float emberRim   = exp(-pow((bd + 2.5 * kScale) / (10.5 * kScale), 2.0));
-          float fireBody   = behindMask * exp(-behind / (32.0 * kScale)) * (0.55 + 0.72 * smokeWisp);
-          float wideWake   = behindMask * exp(-behind / (104.0 * kScale)) * smoothstep(0.22, 0.78, smokeWisp + 0.14);
-          float ashDust    = starDustLayer(p + vec2(0.0, time * 54.0), 0.14 / kScale, time * 1.4, outIdx * 7.3)
-            * behindMask * exp(-behind / (135.0 * kScale)) * 1.35;
-
-          vec3 emberHdr = (
-            vec3(0.84, 0.18, 0.56) * (wideWake * 1.08) +
-            vec3(0.98, 0.32, 0.58) * (fireBody * 1.15) +
-            vec3(1.00, 0.66, 0.44) * (emberRim * 1.32) +
-            vec3(1.00, 0.96, 0.88) * (emberCore * 1.48) +
-            vec3(1.00, 0.82, 0.58) * ashDust
-          ) * emberActive;
-
-          float emberPeak = max(emberHdr.r, max(emberHdr.g, emberHdr.b));
-          vec3 emberColor = emberPeak > 0.001
-            ? mix(clamp(emberHdr / emberPeak, 0.0, 1.0), vec3(1.0, 0.98, 0.95), smoothstep(1.05, 2.35, emberPeak) * 0.38)
-            : vec3(0.0);
-          float emberAlpha = clamp((wideWake * 0.58 + fireBody * 0.74 + emberRim * 0.88 + emberCore * 0.98 + ashDust * 0.85) * emberActive, 0.0, 0.98);
-          vec3 emberPremul = emberColor * emberAlpha;
-
-          vec3 burnRgb = clamp(emberPremul + burnedLeave.rgb * (1.0 - emberAlpha * 0.88), 0.0, 1.0);
-          float burnA = clamp(emberAlpha + burnedLeave.a * (1.0 - emberAlpha), 0.0, 1.0);
-          seen = vec4(burnRgb, burnA);
+        if (dCard < inBoxD) {
+          inBoxD = dCard;
+          inCenter = uCardRects[i].xy;
+          inHalf = uCardRects[i].zw;
+          inRad = uCardMeta[i].x;
+          inWgt = wgt;
+          inP = uCardMeta[i].w;
         }
       }
     }
+
+    vec4 outCol = (outWgt > 0.004 && outBoxD < 64.0 * kScale)
+      ? evalCardVerticalWave(p, outCenter, outHalf, outRad, outBoxD, outWgt, outP, false, intensity, kScale)
+      : vec4(0.0);
+    vec4 inCol = (inWgt > 0.004 && inBoxD < 64.0 * kScale)
+      ? evalCardVerticalWave(p, inCenter, inHalf, inRad, inBoxD, inWgt, inP, true, intensity, kScale)
+      : vec4(0.0);
+
+    vec3 finRgb = clamp(inCol.rgb + outCol.rgb * (1.0 - inCol.a), 0.0, 1.0);
+    float finA = clamp(inCol.a + outCol.a * (1.0 - inCol.a), 0.0, 1.0);
+    if (finA < 0.002) discard;
+    fragColor = vec4(finRgb, finA);
+    return;
   }
 
-  vec2 maskP = isBurn ? p : (hasWarp ? (p - thrown) : p);
+  Field w = fieldAt(p);
+  float d = w.d;
   float boxD = 1e6;
   vec2 nearC = vec2(0.0);
   vec2 nearH = vec2(100.0);
   float nearR = 18.0;
   float nearW = 0.0;
   float nearRole = 1.0;
-  float nearInP = 0.0;
-  float nearIdx = 0.0;
 
   for (int i = 0; i < MAX_CARDS; i++) {
     if (i >= uCardCount) break;
-    if (isBurn && uCardMeta[i].z < 0.5) continue;
     float wgt = uCardMeta[i].y;
-    if (!isBurn && hasWarp && uWarpFlags.y < 0.5) {
-      wgt *= (uCardMeta[i].z < 0.5 ? leavingAmt : (1.0 - leavingAmt));
-    }
     if (wgt <= 0.004) continue;
     vec2 cCenter = uCardRects[i].xy;
     vec2 cHalf = uCardRects[i].zw;
     float cRad = uCardMeta[i].x;
-    float dCard = sdRoundedBox(maskP - cCenter, cHalf, cRad);
+    float dCard = sdRoundedBox(p - cCenter, cHalf, cRad);
     if (dCard < boxD) {
       boxD = dCard;
       nearC = cCenter;
@@ -437,19 +375,13 @@ void main() {
       nearR = cRad;
       nearW = wgt;
       nearRole = uCardMeta[i].z;
-      nearInP = uCardMeta[i].w;
-      nearIdx = float(i);
     }
   }
 
   float cardMask = (1.0 - smoothstep(-0.75, 0.75, boxD)) * nearW;
-  if (cardMask <= 0.002 && (!hasWarp || seen.a <= 0.002)) discard;
+  if (cardMask <= 0.002) discard;
 
-  bool inBorderless = isBurn && nearR < 2.0;
-  float rim = isBurn
-    ? (inBorderless ? 0.0 : smoothstep(0.02, 0.24, nearInP) * (1.0 - smoothstep(0.92, 1.18, nearInP)) * 0.85)
-    : ((nearRole > 0.5 || uWarpFlags.y > 0.5) ? uF[13] : 0.0);
-
+  float rim = nearRole > 0.5 ? uF[13] : 0.0;
   float lead = uWaveKnobs.x;
   float tail = uWaveKnobs.y;
   float strength = uWaveKnobs.z;
@@ -466,66 +398,7 @@ void main() {
   float waveA = 0.0;
   vec3 waveRgb = vec3(0.0);
 
-  // Beat 2 Per-Element Luminous Sakura-Aurora Crest synced 1:1 to live DOM card radial mask
-  if (isBurn && cardMask > 0.002 && nearInP > 0.002) {
-    vec2 igIn = nearC;
-    float spanIn = max(length(nearH), 40.0);
-    float sweepP = clamp(nearInP, 0.0, 1.0);
-    float crestR = -20.0 + sweepP * (spanIn + 108.0);
-    vec2 fromIg = p - igIn;
-    float distIg = length(fromIg);
-    vec2 dirIn = distIg > 0.5 ? fromIg / distIg : vec2(0.0, -1.0);
-    float inD = distIg - crestR;
-    float revealMask = 1.0 - smoothstep(-34.0, 18.0, inD);
-    float crestEnv = smoothstep(0.0, 0.08, nearInP) * (1.0 - smoothstep(0.86, 1.18, nearInP));
-
-    if (!inBorderless && crestEnv > 0.002) {
-      float crestWobble = (fbmBurn(vec2(p.x * 0.016 / kScale + nearIdx * 2.3, time * 1.5)) - 0.5) * 11.0 * kScale;
-      float cD = inD + crestWobble;
-      float coreCrest = exp(-pow(cD / (5.5 * kScale), 2.0));
-      float pinkBand  = exp(-pow((cD + 8.0 * kScale) / (19.0 * kScale), 2.0));
-      float prismWash = exp(-pow((cD + 20.0 * kScale) / (40.0 * kScale), 2.0));
-      float glitter   = starDustLayer(p - dirIn * (time * 28.0), 0.13 / kScale, time * 1.8, nearIdx * 11.7)
-        * exp(-abs(cD + 8.0 * kScale) / (48.0 * kScale)) * 1.15;
-      vec3 crestCol =
-        vec3(0.72, 0.86, 1.00) * (prismWash * 0.36) +
-        vec3(1.00, 0.52, 0.78) * (pinkBand * 0.72) +
-        vec3(1.00, 0.88, 0.80) * (coreCrest * 0.88) +
-        vec3(1.00, 0.96, 0.99) * (coreCrest * 0.52 + glitter * 0.78);
-      float cPeak = max(crestCol.r, max(crestCol.g, crestCol.b));
-      vec3 cRgb = cPeak > 0.001 ? clamp(crestCol / max(1.0, cPeak * 0.90), 0.0, 1.0) : vec3(0.0);
-      float cA = clamp((coreCrest * 0.44 + pinkBand * 0.30 + prismWash * 0.16 + glitter * 0.42) * crestEnv * cardMask, 0.0, 0.56);
-      waveRgb = cRgb * cA;
-      waveA = cA;
-    }
-
-    if (nearEdge && revealMask > 0.002 && crestEnv > 0.002) {
-      vec2 edge = perimeterAt(maskP - nearC, nearH, nearR);
-      float thickness = uneven > 0.0 ? max(1.0 + (rimThickness(edge.x, edge.y) - 1.0) * uneven, 0.04) : 1.0;
-      float hk = inset / max(rimWidth * thickness, 0.5);
-      float shimmer = 0.5 + 0.5 * sin(time * 3.8 - edge.x / edge.y * 4.0 * PI);
-      float rimA = exp(-hk * hk) * revealMask * rim * crestEnv * mix(1.0, 0.7 + 0.3 * shimmer, pulse);
-      float hairA = 0.0;
-      if (hairW > 0.0) {
-        float line = 1.0 - smoothstep(hairW * 0.5, hairW * 0.5 + 0.75, inset);
-        hairA = line * revealMask * rim * crestEnv * hairO * mix(0.5, 1.0, smoothstep(0.1, 1.5, thickness)) * mix(1.0, 0.55 + 0.45 * shimmer, pulse);
-      }
-      float combA = clamp((1.0 - (1.0 - rimA) * (1.0 - hairA)) * cardMask * 0.74, 0.0, 0.70);
-      if (combA > 0.002) {
-        vec2 c = maskP - nearC;
-        float aroundA = atan(c.y / max(nearH.y * 2.0, 1.0), c.x / max(nearH.x * 2.0, 1.0));
-        vec3 rimLab = paletteAt(aroundA / (2.0 * PI) + time * 0.22 + inset * 0.0012);
-        rimLab.x = mix(rimLab.x, rimLab.x * 0.82, 0.55);
-        rimLab.yz *= 1.22;
-        vec3 rimRgb = mix(oklabToSRGB(rimLab), vec3(1.0), hairA * hairWhite * 0.75);
-        waveRgb = clamp(waveRgb + rimRgb * combA * (1.0 - waveA), 0.0, 1.0);
-        waveA = clamp(waveA + combA * (1.0 - waveA), 0.0, 0.78);
-      }
-    }
-  }
-
-  float activeGlow = isBurn ? 0.0 : glow;
-  if (!isBurn && cardMask > 0.002 && (activeGlow > 0.001 || nearEdge)) {
+  if (glow > 0.001 || nearEdge) {
     bool ring = uF[15] > 0.5;
     float turn = atan(w.q.y, w.q.x);
     float along = w.q.x * 0.0068;
@@ -534,7 +407,7 @@ void main() {
       : 0.5 + 0.5 * sin(along * 1.3 + time * 1.4) * cos(along * 0.6 - time * 0.7 + 1.2);
 
     float bandA = 0.0;
-    if (activeGlow > 0.0 && d < lead) {
+    if (glow > 0.0 && d < lead) {
       float held = heldAt(p);
       if (d >= 0.0) {
         float k = 1.0 - d / max(lead, 1.0);
@@ -542,29 +415,26 @@ void main() {
       } else {
         bandA = pow(1.0 - clamp(-d / max(tail * mix(0.6, 1.3, lobes), 1.0), 0.0, 1.0), 2.3);
       }
-      bandA *= activeGlow * strength * mix(0.62, 1.0, exp(-inset / 140.0)) * held;
+      bandA *= glow * strength * mix(0.62, 1.0, exp(-inset / 140.0)) * held;
     }
 
-    vec2 c = maskP - nearC;
+    vec2 c = p - nearC;
     float aroundA = atan(c.y / max(nearH.y * 2.0, 1.0), c.x / max(nearH.x * 2.0, 1.0));
     float rimA = 0.0;
     float hairA = 0.0;
     float shimmer = 0.5;
     if (nearEdge) {
       vec2 edge = perimeterAt(c, nearH, nearR);
-      float thickness = 1.0;
-      if (uneven > 0.0) {
-        thickness = max(1.0 + (rimThickness(edge.x, edge.y) - 1.0) * uneven, 0.04);
-      }
+      float thickness = uneven > 0.0 ? max(1.0 + (rimThickness(edge.x, edge.y) - 1.0) * uneven, 0.04) : 1.0;
       float hk = inset / max(rimWidth * thickness, 0.5);
       float hug = exp(-hk * hk);
-      float reached = isBurn ? 1.0 : (1.0 - smoothstep(-lead * 0.7, lead * 0.5, d));
-      float kept = isBurn ? 1.0 : smoothstep(-rimSoftness, rimSoftness, d + (uF[3] - uF[12]) / w.g);
+      float reached = 1.0 - smoothstep(-lead * 0.7, lead * 0.5, d);
+      float kept = smoothstep(-rimSoftness, rimSoftness, d + (uF[3] - uF[12]) / w.g);
       shimmer = 0.5 + 0.5 * sin(time * 3.4 - edge.x / edge.y * 4.0 * PI);
       rimA = hug * reached * kept * rim * mix(1.0, 0.7 + 0.3 * shimmer, pulse);
       if (hairW > 0.0) {
         float line = 1.0 - smoothstep(hairW * 0.5, hairW * 0.5 + 0.75, inset);
-        float hairKept = isBurn ? 1.0 : smoothstep(-rimSoftness, rimSoftness, d + (uF[3] - uF[18]) / w.g);
+        float hairKept = smoothstep(-rimSoftness, rimSoftness, d + (uF[3] - uF[18]) / w.g);
         hairA = line * reached * hairKept * rim * hairO
           * mix(0.5, 1.0, smoothstep(0.1, 1.5, thickness))
           * mix(1.0, 0.55 + 0.45 * shimmer, pulse);
@@ -601,55 +471,8 @@ void main() {
     }
   }
 
-  if (hasWarp) {
-    vec3 outRgb = isBurn
-      ? clamp(seen.rgb + waveRgb * (1.0 - seen.a), 0.0, 1.0)
-      : clamp(waveRgb + seen.rgb * (1.0 - waveA), 0.0, 1.0);
-    float outA = clamp(isBurn ? (seen.a + waveA * (1.0 - seen.a)) : (waveA + seen.a * (1.0 - waveA)), 0.0, 1.0);
-    if (outA < 0.002) discard;
-    fragColor = vec4(outRgb, outA);
-  } else {
-    if (waveA < 0.002) discard;
-    fragColor = vec4(waveRgb, waveA);
-  }
-}`;
-
-const HALF_FRAG = `#version 300 es
-precision highp float;
-uniform sampler2D uFrom;
-uniform vec2 uFromSize;
-out vec4 fragColor;
-void main() {
-  vec2 at = floor(gl_FragCoord.xy) * 2.0 + 0.5;
-  vec4 c = texture(uFrom, at / uFromSize)
-    + texture(uFrom, (at + vec2(1.0, 0.0)) / uFromSize)
-    + texture(uFrom, (at + vec2(0.0, 1.0)) / uFromSize)
-    + texture(uFrom, (at + vec2(1.0, 1.0)) / uFromSize);
-  fragColor = c * 0.25;
-}`;
-
-const BLUR_FRAG = `#version 300 es
-precision highp float;
-uniform sampler2D uFrom;
-uniform vec2 uSize;
-uniform vec2 uStep;
-uniform float uWeights[13];
-uniform float uReach;
-out vec4 fragColor;
-vec4 sampleSafe(vec2 uv) {
-  return (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0)
-    ? vec4(0.0)
-    : texture(uFrom, uv);
-}
-void main() {
-  vec2 uv = gl_FragCoord.xy / uSize;
-  vec4 c = texture(uFrom, uv) * uWeights[0];
-  for (int i = 1; i < 13; i++) {
-    if (float(i) > uReach) break;
-    vec2 off = uStep * float(i);
-    c += (sampleSafe(uv + off) + sampleSafe(uv - off)) * uWeights[i];
-  }
-  fragColor = c;
+  if (waveA < 0.002) discard;
+  fragColor = vec4(waveRgb, waveA);
 }`;
 
 const DOT_VERT = `#version 300 es
@@ -666,7 +489,7 @@ void main() {
 
 const DOT_FRAG = `#version 300 es
 precision highp float;
-const int MAX_CARDS = 24;
+const int MAX_CARDS = 48;
 
 in float vA;
 uniform float uScale;
@@ -704,7 +527,7 @@ void main() {
       nearRole = uCardMeta[i].z;
     }
   }
-  float feather = uBurnMode > 0.5 ? (nearRole < 0.5 ? 44.0 : 12.0) : 0.75;
+  float feather = uBurnMode > 0.5 ? 2.5 : 0.75;
   float mask = (1.0 - smoothstep(-0.75, feather, boxD)) * nearW;
   if (mask <= 0.002) discard;
 
@@ -717,8 +540,8 @@ void main() {
   if (alpha < 0.003) discard;
   vec3 tint = uBurnMode > 0.5
     ? (nearRole < 0.5
-        ? mix(vec3(1.00, 0.30, 0.60), vec3(1.00, 0.90, 0.72), smoothstep(0.16, 0.80, a))
-        : mix(vec3(1.00, 0.62, 0.86), vec3(1.00, 0.96, 0.98), smoothstep(0.20, 0.82, a)))
+        ? mix(vec3(0.98, 0.52, 0.78), vec3(1.00, 0.94, 0.98), smoothstep(0.16, 0.80, a))
+        : mix(vec3(0.74, 0.86, 1.00), vec3(1.00, 0.96, 0.98), smoothstep(0.20, 0.82, a)))
     : vec3(0.96, 0.46, 0.72);
   fragColor = vec4(tint * alpha, alpha);
 } `;
@@ -832,43 +655,43 @@ const MODE_MAP = {
   "card-center": 2,
 };
 
-function makeCardPreset(isCenter, k, burnMode = false) {
+function makeCardPreset(isCenter, k, perCardMode = false) {
   const s = (n) => n * k;
-  if (burnMode) {
+  if (perCardMode) {
     return {
-      isRing: isCenter,
-      anticipation: 0.03,
-      travel: 0.78,
-      linger: 0.14,
-      rimFade: 0.42,
+      isRing: false,
+      anticipation: 0.09,
+      travel: 0.67,
+      linger: -0.04,
+      rimFade: 0.44,
       hairlineLinger: 0.06,
-      hairlineFade: 0.34,
-      pull: s(isCenter ? 10 : 14),
-      inhale: s(isCenter ? 14 : 20),
-      gatherGlow: 0.22,
-      gatherDots: 0.75,
-      amplitude: s(isCenter ? 19 : 26),
-      lensWidth: s(isCenter ? 84 : 112),
-      swell: s(isCenter ? 14 : 18),
-      lead: s(70),
-      tail: s(135),
-      strength: 0.54,
-      rimWidth: s(11.0),
-      rimUnevenness: 0.88,
-      rimStrength: 0.78,
-      rimSoftness: s(155),
-      rimPulse: 0.62,
-      hairlineWidth: 1.5 / Math.sqrt(k),
-      hairlineOpacity: 0.94,
+      hairlineFade: 0.36,
+      pull: s(15),
+      inhale: s(20),
+      gatherGlow: 0.34,
+      gatherDots: 0.92,
+      amplitude: s(24),
+      lensWidth: s(112),
+      swell: s(16),
+      lead: s(82),
+      tail: s(165),
+      strength: 0.72,
+      rimWidth: s(10.5),
+      rimUnevenness: 0.92,
+      rimStrength: 0.82,
+      rimSoftness: s(185),
+      rimPulse: 0.60,
+      hairlineWidth: 1.45 / Math.sqrt(k),
+      hairlineOpacity: 0.90,
       hairlineWhite: 0.96,
-      orientation: isCenter ? 0.32 : 0.48,
-      particleCount: 120,
-      particleSize: 2.3 / Math.sqrt(k),
-      particleReach: s(115),
-      particleFlight: s(24),
+      orientation: 0.45,
+      particleCount: 84,
+      particleSize: 1.9 / Math.sqrt(k),
+      particleReach: s(110),
+      particleFlight: s(20),
       particleGap: s(12),
-      particleLife: 1.05,
-      particleSpread: 0.95,
+      particleLife: 0.86,
+      particleSpread: 0.94,
     };
   }
   if (isCenter) {
@@ -996,19 +819,12 @@ export function createWaveFx(canvas, options = {}) {
   let glUnavailable = false;
   let prog = null;
   let dotProg = null;
-  let halfProg = null;
-  let blurProg = null;
   let quadBuf = null;
   let dotBuf = null;
   let vao = null;
   let dotVao = null;
   let u = null;
   let du = null;
-  let hu = null;
-  let bu = null;
-  let emptyTex = null;
-  let slots = null;
-  const blurWeights = new Float32Array(13);
 
   let widthPx = 0;
   let heightPx = 0;
@@ -1019,135 +835,17 @@ export function createWaveFx(canvas, options = {}) {
   let hasDrawnFrame = false;
   const activeWaves = [];
   const fArray = new Float32Array(19);
-  const MAX_CARDS = 24;
+  const MAX_CARDS = 48;
   const MAX_DOTS = 140;
-  const SETTLE_MS = 120;
   const packedRects = new Float32Array(MAX_CARDS * 4);
   const packedMeta = new Float32Array(MAX_CARDS * 4);
   const lumpScratch = new Float32Array(LUMP_COUNT * 3);
-
-  function createTarget(w, h) {
-    const tex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    const fb = gl.createFramebuffer();
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    return { tex, fb, w, h };
-  }
-
-  function resizeTarget(t, w, h) {
-    if (t && t.w === w && t.h === h) return t;
-    if (t) {
-      gl.deleteTexture(t.tex);
-      gl.deleteFramebuffer(t.fb);
-    }
-    return createTarget(w, h);
-  }
-
-  function createBlurSlot() {
-    const sharpTex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, sharpTex);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    return { sharp: sharpTex, half1: null, half2: null, softH: null, soft: null, softerH: null, softer: null };
-  }
-
-  function destroyBlurSlot(slot) {
-    if (!slot || !gl || gl.isContextLost()) return;
-    if (slot.sharp) gl.deleteTexture(slot.sharp);
-    for (const k of ["half1", "half2", "softH", "soft", "softerH", "softer"]) {
-      if (slot[k]) {
-        gl.deleteTexture(slot[k].tex);
-        gl.deleteFramebuffer(slot[k].fb);
-      }
-    }
-  }
-
-  function blitToFbo(srcTex, dst) {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fb);
-    gl.viewport(0, 0, dst.w, dst.h);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, srcTex);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-  }
-
-  function runSeparableBlur(srcTex, w, h, sigma, tempKey, outKey, slot) {
-    const temp = (slot[tempKey] = resizeTarget(slot[tempKey], w, h));
-    const out = (slot[outKey] = resizeTarget(slot[outKey], w, h));
-    const safeSigma = Math.max(0.35, sigma);
-    const reach = Math.min(12, Math.max(1, Math.ceil(safeSigma * 3)));
-    let weightSum = 0;
-    for (let i = 0; i <= reach; i++) {
-      const wt = Math.exp(-(i * i) / (2 * safeSigma * safeSigma));
-      blurWeights[i] = wt;
-      weightSum += wt * (i ? 2 : 1);
-    }
-    for (let i = 0; i <= reach; i++) blurWeights[i] /= weightSum;
-
-    gl.useProgram(blurProg);
-    gl.bindVertexArray(vao);
-    gl.uniform1i(bu.uFrom, 0);
-    gl.uniform2f(bu.uSize, w, h);
-    gl.uniform1fv(bu.uWeights, blurWeights);
-    gl.uniform1f(bu.uReach, reach);
-    gl.uniform2f(bu.uStep, 1 / w, 0);
-    blitToFbo(srcTex, temp);
-    gl.uniform2f(bu.uStep, 0, 1 / h);
-    blitToFbo(temp.tex, out);
-    gl.bindVertexArray(null);
-    return out;
-  }
-
-  function uploadSnapshotToSlot(slot, canvasSrc, scale, softLittle, softMost) {
-    if (!slot || !canvasSrc || !gl || gl.isContextLost()) return false;
-    const w0 = Math.max(2, canvasSrc.width);
-    const h0 = Math.max(2, canvasSrc.height);
-    gl.disable(gl.BLEND);
-    gl.disable(gl.DEPTH_TEST);
-    gl.bindTexture(gl.TEXTURE_2D, slot.sharp);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvasSrc);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-
-    // 2x downsample -> soft blur (~4.2px CSS equivalent)
-    const w1 = Math.max(2, Math.ceil(w0 / 2));
-    const h1 = Math.max(2, Math.ceil(h0 / 2));
-    slot.half1 = resizeTarget(slot.half1, w1, h1);
-    gl.useProgram(halfProg);
-    gl.bindVertexArray(vao);
-    gl.uniform1i(hu.uFrom, 0);
-    gl.uniform2f(hu.uFromSize, w0, h0);
-    blitToFbo(slot.sharp, slot.half1);
-
-    const w2 = Math.max(2, Math.ceil(w1 / 2));
-    const h2 = Math.max(2, Math.ceil(h1 / 2));
-    slot.half2 = resizeTarget(slot.half2, w2, h2);
-    gl.uniform2f(hu.uFromSize, w1, h1);
-    blitToFbo(slot.half1.tex, slot.half2);
-    gl.bindVertexArray(null);
-
-    runSeparableBlur(slot.half1.tex, w1, h1, (softLittle * scale) / 2, "softH", "soft", slot);
-    runSeparableBlur(slot.half2.tex, w2, h2, (softMost * scale) / 4, "softerH", "softer", slot);
-
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, widthPx, heightPx);
-    return true;
-  }
 
   function syncSize() {
     viewW = Math.max(1, window.innerWidth);
     viewH = Math.max(1, window.innerHeight);
     if (!gl || gl.isContextLost()) return;
-    dpr = Math.min(window.devicePixelRatio || 1, 1.0);
+    dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const W = Math.max(2, Math.round(viewW * dpr));
     const H = Math.max(2, Math.round(viewH * dpr));
     if (W !== widthPx || H !== heightPx) {
@@ -1180,18 +878,12 @@ export function createWaveFx(canvas, options = {}) {
     try {
       prog = compileProgram(ctx, WAVE_VERT, WAVE_FRAG);
       dotProg = compileProgram(ctx, DOT_VERT, DOT_FRAG);
-      halfProg = compileProgram(ctx, WAVE_VERT, HALF_FRAG);
-      blurProg = compileProgram(ctx, WAVE_VERT, BLUR_FRAG);
     } catch {
       glUnavailable = true;
       return false;
     }
 
     gl = ctx;
-    emptyTex = gl.createTexture();
-    gl.bindTexture(gl.TEXTURE_2D, emptyTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0]));
-    slots = { leaving: createBlurSlot() };
 
     quadBuf = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
@@ -1231,23 +923,7 @@ export function createWaveFx(canvas, options = {}) {
       uRimKnobs: loc(prog, "uRimKnobs"),
       uHairKnobs: loc(prog, "uHairKnobs"),
       uLumps: loc(prog, "uLumps"),
-      uLeaving: loc(prog, "uLeaving"),
-      uLeavingSoft: loc(prog, "uLeavingSoft"),
-      uLeavingSofter: loc(prog, "uLeavingSofter"),
-      uLeavingRect: loc(prog, "uLeavingRect"),
-      uWarpFlags: loc(prog, "uWarpFlags"),
-      uLensKnobs: loc(prog, "uLensKnobs"),
-      uPullKnobs: loc(prog, "uPullKnobs"),
-      uSoftLevels: loc(prog, "uSoftLevels"),
-    };
-
-    hu = { uFrom: loc(halfProg, "uFrom"), uFromSize: loc(halfProg, "uFromSize") };
-    bu = {
-      uFrom: loc(blurProg, "uFrom"),
-      uSize: loc(blurProg, "uSize"),
-      uStep: loc(blurProg, "uStep"),
-      uWeights: loc(blurProg, "uWeights"),
-      uReach: loc(blurProg, "uReach"),
+      uPerCardMode: loc(prog, "uPerCardMode"),
     };
 
     du = {
@@ -1266,9 +942,6 @@ export function createWaveFx(canvas, options = {}) {
     gl.uniform3fv(u.uPal, new Float32Array(SAKURA_AURORA_STOPS));
     gl.uniform3fv(u.uAhead, new Float32Array(AHEAD_LAB));
     gl.uniform3fv(u.uBehind, new Float32Array(BEHIND_LAB));
-    gl.uniform1i(u.uLeaving, 0);
-    gl.uniform1i(u.uLeavingSoft, 1);
-    gl.uniform1i(u.uLeavingSofter, 2);
     syncSize();
 
     // Pre-compile ANGLE/Metal pipeline states during warm-up instead of first-tab-click stall
@@ -1278,12 +951,6 @@ export function createWaveFx(canvas, options = {}) {
     gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
     gl.bindVertexArray(vao);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, emptyTex);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, emptyTex);
-    gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, emptyTex);
     gl.uniform2f(u.uSize, viewW, viewH);
     gl.uniform1i(u.uCardCount, 1);
     packedRects[0] = 0;
@@ -1296,20 +963,7 @@ export function createWaveFx(canvas, options = {}) {
     packedMeta[3] = 0.2;
     gl.uniform4fv(u.uCardRects, packedRects);
     gl.uniform4fv(u.uCardMeta, packedMeta);
-    gl.uniform4f(u.uWarpFlags, 2, 0, 1, 36);
-    gl.uniform4f(u.uLeavingRect, 0, 0, 10, 10);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.useProgram(halfProg);
-    gl.uniform1i(hu.uFrom, 0);
-    gl.uniform2f(hu.uFromSize, 2, 2);
-    gl.drawArrays(gl.TRIANGLES, 0, 3);
-    gl.useProgram(blurProg);
-    gl.uniform1i(bu.uFrom, 0);
-    gl.uniform2f(bu.uSize, 2, 2);
-    gl.uniform2f(bu.uStep, 0.5, 0);
-    gl.uniform1f(bu.uReach, 1);
-    blurWeights[0] = 1;
-    gl.uniform1fv(bu.uWeights, blurWeights);
+    gl.uniform1f(u.uPerCardMode, 1);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.useProgram(dotProg);
     gl.bindVertexArray(dotVao);
@@ -1397,7 +1051,7 @@ export function createWaveFx(canvas, options = {}) {
     w.layoutDirty = false;
   }
 
-  function packWaveCards(w, elapsedMs, burnAlpha = 1, outGain = 1) {
+  function packWaveCards(w, elapsedMs, outGain = 1) {
     if (w.layoutDirty) measureWaveEntries(w);
     const scrollDy = w.scrollEl ? w.scrollEl.scrollTop - w.startScrollTop : 0;
 
@@ -1415,7 +1069,7 @@ export function createWaveFx(canvas, options = {}) {
       const cy = top + height * 0.5;
       const hw = width * 0.5;
       const hh = height * 0.5;
-      if (cy + hh < -20 || cy - hh > viewH + 20) return;
+      if (cy + hh < -72 || cy - hh > viewH + 72) return;
 
       const idx = count * 4;
       packedRects[idx] = cx;
@@ -1435,52 +1089,48 @@ export function createWaveFx(canvas, options = {}) {
     };
 
     const outFadeWeight = outGain;
-    const outRoleWeight = w.burnMode ? burnAlpha : outFadeWeight;
-    const P = w.preset;
 
-    if (w.outgoingEntries.length > 0 && outRoleWeight > 0.004) {
+    if (w.outgoingEntries.length > 0 && outFadeWeight > 0.004) {
       for (const entry of w.outgoingEntries) {
         const itemWeight = entry.weightFn ? entry.weightFn() : 1;
-        let cardBurnP = 0;
-        let cardWeight = itemWeight * outRoleWeight;
+        let cardP = 0;
+        let cardWeight = itemWeight * outFadeWeight;
         const eTop = entry.top - scrollDy;
         entry._cx = entry.left + entry.width * 0.5;
         entry._cy = eTop + entry.height * 0.5;
         entry._hw = entry.width * 0.5;
         entry._hh = entry.height * 0.5;
-        if (w.burnMode) {
-          const cardDelayMs = Number.isFinite(entry.burnDelayMs) ? entry.burnDelayMs : (entry.rank || 0) * 220;
-          const cardElapsedMs = elapsedMs - P.anticipation * 1000 - cardDelayMs;
-          cardBurnP = cardElapsedMs <= 0 ? 0 : Math.min(1.62, cardElapsedMs / 540);
-          entry._burnP = cardBurnP;
-          const trailFade = cardBurnP >= 1.58 ? 0 : 1 - smoothstep(1.08, 1.58, cardBurnP);
-          cardWeight *= trailFade;
+        if (w.perCardWave) {
+          const cardDelayMs = Number.isFinite(entry.waveDelayMs) ? entry.waveDelayMs : 0;
+          const cardElapsedMs = elapsedMs - cardDelayMs;
+          cardP = cardElapsedMs <= 0 ? 0 : Math.min(1.42, cardElapsedMs / 760);
+          entry._waveP = cardP;
+          if (typeof entry.onProgress === "function") entry.onProgress(cardP, w.k);
+          if (cardP >= 0.82) continue;
+          cardWeight *= 1 - smoothstep(0.54, 0.82, cardP);
         }
-        addEntry(entry.left, eTop, entry.width, entry.height, entry.radius, 0, cardWeight, cardBurnP);
+        addEntry(entry.left, eTop, entry.width, entry.height, entry.radius, 0, cardWeight, cardP);
       }
     }
 
     if (w.incomingEntries.length > 0 && outFadeWeight > 0.004) {
       for (const entry of w.incomingEntries) {
-        if (w.burnMode) {
-          const st = typeof entry.stateFn === "function" ? entry.stateFn() : null;
-          const inP = st ? st.p : 0;
-          entry._inP = inP;
-          if (inP <= 0.002 || inP >= 1.24) continue;
-          const scale = st.scale ?? 1;
-          const adjW = entry.width * scale;
-          const adjH = entry.height * scale;
-          const adjLeft = entry.left + (entry.width - adjW) * 0.5;
-          const adjTop = (entry.top - scrollDy) + (entry.height - adjH) * 0.5 + (st.dy ?? 0);
-          entry._cx = adjLeft + adjW * 0.5;
-          entry._cy = adjTop + adjH * 0.5;
-          entry._hw = adjW * 0.5;
-          entry._hh = adjH * 0.5;
-          const itemWeight = entry.weightFn ? entry.weightFn() : 1;
-          const inWeight = itemWeight * outFadeWeight * (1 - smoothstep(1.02, 1.24, inP));
-          addEntry(adjLeft, adjTop, adjW, adjH, entry.radius, 1, inWeight, inP);
+        const itemWeight = entry.weightFn ? entry.weightFn() : 1;
+        if (w.perCardWave) {
+          const cardDelayMs = Number.isFinite(entry.waveDelayMs) ? entry.waveDelayMs : 0;
+          const cardElapsedMs = elapsedMs - cardDelayMs;
+          const cardP = cardElapsedMs <= 0 ? 0 : Math.min(1.46, cardElapsedMs / 760);
+          entry._waveP = cardP;
+          if (typeof entry.onProgress === "function") entry.onProgress(cardP, w.k);
+          if (cardP <= 0.002 || cardP >= 1.36) continue;
+          const eTop = entry.top - scrollDy;
+          entry._cx = entry.left + entry.width * 0.5;
+          entry._cy = eTop + entry.height * 0.5;
+          entry._hw = entry.width * 0.5;
+          entry._hh = entry.height * 0.5;
+          const inWeight = itemWeight * outFadeWeight * (1 - smoothstep(1.18, 1.36, cardP));
+          addEntry(entry.left, eTop, entry.width, entry.height, entry.radius, 1, inWeight, cardP);
         } else {
-          const itemWeight = entry.weightFn ? entry.weightFn() : 1;
           addEntry(entry.left, entry.top - scrollDy, entry.width, entry.height, entry.radius, 1, itemWeight * outFadeWeight, 0);
         }
       }
@@ -1514,66 +1164,46 @@ export function createWaveFx(canvas, options = {}) {
     const halfMin = Math.min(bounds.w, bounds.h) * 0.5;
     let outCount = 0;
 
-    if (w.burnMode) {
-      const outList = w.outgoingEntries;
-      const inList = w.incomingEntries;
-      const outLen = outList.length;
-      const inLen = inList.length;
-      const burnEmberCount = inLen > 0 ? Math.min(84, Math.floor(w.particles.length * 0.7)) : w.particles.length;
+    if (w.perCardWave) {
+      const candidates = [];
+      for (const e of w.outgoingEntries) {
+        if ((e._waveP || 0) > 0.01 && (e._waveP || 0) < 0.82 && e._hw > 4 && e._hh > 4) candidates.push(e);
+      }
+      for (const e of w.incomingEntries) {
+        if ((e._waveP || 0) > 0.01 && (e._waveP || 0) < 1.18 && e._hw > 4 && e._hh > 4) candidates.push(e);
+      }
+      const nCand = candidates.length;
+      if (nCand === 0) return 0;
 
       for (let i = 0; i < w.particles.length; i++) {
         const pt = w.particles[i];
+        const entry = candidates[i % nCand];
+        const waveP = entry._waveP || 0;
+        const cx = entry._cx;
+        const cy = entry._cy;
+        const hw = entry._hw;
+        const hh = entry._hh;
         const twinkle = 0.5 + 0.5 * Math.sin(state.time * pt.twinkleRate + pt.phase);
         const bright = pt.brightness * (0.7 + 0.3 * twinkle);
         let px = 0;
         let py = 0;
         let alpha = 0;
 
-        if (i < burnEmberCount && outLen > 0) {
-          const entry = outList[i % outLen];
-          const burnP = entry._burnP || 0;
-          if (burnP > 0.01 && burnP < 1.56 && entry._hw > 4 && entry._hh > 4) {
-            const cx = entry._cx;
-            const cy = entry._cy;
-            const hw = entry._hw;
-            const hh = entry._hh;
-            const maxSpan = Math.hypot(hw, hh);
-            const frontR = -24 * w.k + Math.min(burnP, 1.56) * (maxSpan + 118 * w.k);
-            const lagDist = pt.pace * 145 * w.k;
-            const rSpark = frontR - lagDist;
-            if (rSpark > 2) {
-              const ang = pt.heading;
-              const ax = cx + Math.cos(ang) * rSpark;
-              const ay = cy + Math.sin(ang) * rSpark;
-              const clampedX = cx + Math.max(-hw * 0.96, Math.min(hw * 0.96, ax - cx));
-              const clampedY = cy + Math.max(-hh * 0.96, Math.min(hh * 0.96, ay - cy));
-              const riseY = lagDist * 0.38 + pt.drift * 0.45 * burnP;
-              const curlX = pt.sway * 1.35 * Math.sin(pt.swayRate * state.time + pt.phase);
-              px = clampedX + curlX;
-              py = clampedY - riseY;
-              const trailEnv = 1 - smoothstep(1.04, 1.56, burnP);
-              const wakeEnv = Math.max(0.25, 1 - pt.pace * 0.55);
-              alpha = bright * trailEnv * wakeEnv;
-            }
-          }
-        } else if (inLen > 0) {
-          const entry = inList[(i - burnEmberCount) % inLen];
-          const inP = entry._inP || 0;
-          if (inP > 0.02 && inP < 1.12 && entry._hw > 4 && entry._hh > 4) {
-            const cx = entry._cx;
-            const cy = entry._cy;
-            const hw = entry._hw;
-            const hh = entry._hh;
-            const maxSpan = Math.max(40, Math.hypot(hw, hh));
-            const crestR = -20 + Math.min(1, inP) * (maxSpan + 108);
-            const rSpark = crestR - pt.pace * 42 * w.k;
-            if (rSpark > 2) {
-              const ang = pt.heading;
-              px = cx + Math.max(-hw * 0.96, Math.min(hw * 0.96, Math.cos(ang) * rSpark)) + pt.sway * 0.45 * Math.sin(pt.swayRate * state.time + pt.phase);
-              py = cy + Math.max(-hh * 0.96, Math.min(hh * 0.96, Math.sin(ang) * rSpark));
-              alpha = (1 - pt.pace * 0.45) * smoothstep(0.02, 0.14, inP) * (1 - smoothstep(0.86, 1.12, inP)) * bright;
-            }
-          }
+        if (waveP < 0.12) {
+          const hop = smoothstep(0, 0.06, waveP) * (1 - smoothstep(0.08, 0.12, waveP));
+          px = cx + pt.column * hw * 0.88 + pt.sway * Math.sin(state.time * pt.swayRate + pt.phase);
+          py = cy + hh - 6 - (waveP / 0.12) * 14 * pt.pace;
+          alpha = bright * hop * 0.72;
+        } else {
+          const h = Math.min(1, (waveP - 0.12) / 0.88);
+          const moved = 1 - Math.pow(1 - h, 2.35);
+          const rise = moved * (hh * 2 + 44 * w.k) * pt.pace + pt.drift * h * 0.35;
+          const arch = 1 - 0.24 * pt.column * pt.column;
+          px = cx + pt.column * hw * 0.92 + pt.sway * Math.sin(pt.swayRate * state.time + pt.phase);
+          py = cy + hh - rise * arch;
+          const fadeIn = smoothstep(0.12, 0.22, waveP);
+          const fadeOut = 1 - smoothstep(0.62, 1.18, waveP);
+          alpha = bright * fadeIn * fadeOut * (0.65 + 0.35 * (1 - pt.pace * 0.3));
         }
 
         if (alpha > 0.01) {
@@ -1716,9 +1346,7 @@ export function createWaveFx(canvas, options = {}) {
     }
 
     const N = maxD + (P.swell + 48) * squash;
-    const energyEnv = w.burnMode
-      ? 1 - smoothstep(0.55, 0.98, h)
-      : 1 - smoothstep(0.24, 0.72, h);
+    const energyEnv = 1 - smoothstep(0.24, 0.72, h);
     const R0 = A;
     const radius = cSec < 0 ? R0 + P.inhale * (1 - uIn) : R0 + (N + 72 - R0) * moved;
     const gGather = Math.min(0.5 * Math.max(P.gatherGlow, 0), 1);
@@ -1728,7 +1356,8 @@ export function createWaveFx(canvas, options = {}) {
     const hairT = Math.min(Math.max((cSec - P.linger - P.hairlineLinger) / Math.max(P.hairlineFade, 0.01), 0), 1);
     const clearRadius = clearStart + (clearEnd - clearStart) * EASE_IN_OUT(clearT);
     const hairClearRadius = clearStart + (clearEnd - clearStart) * EASE_IN_OUT(hairT);
-    const tailEndFade = 1 - smoothstep(0.84, 1.0, elapsedSec / Math.max(w.totalSec, 0.1));
+    const tailT = 1 - smoothstep(0.46, 1.0, elapsedSec / Math.max(w.totalSec, 0.1));
+    const tailEndFade = tailT * tailT;
 
     return {
       ox,
@@ -1801,12 +1430,8 @@ export function createWaveFx(canvas, options = {}) {
       const outGain = w.fadeOutMs > 0
         ? Math.max(0, 1 - (elapsedMs - w.fadeOutStartMs) / w.fadeOutMs)
         : 1;
-      const burnProgress = w.burnMode
-        ? Math.min(1, Math.max(0, (elapsedMs - P.anticipation * 1000) / Math.max(1, P.travel * 1000)))
-        : 0;
-      const burnAlpha = w.burnMode ? outGain : 0;
 
-      const cards = packWaveCards(w, elapsedMs, burnAlpha, outGain);
+      const cards = packWaveCards(w, elapsedMs, outGain);
       if (cards.count === 0) {
         finishWaveCallbacks(w);
         activeWaves.splice(i, 1);
@@ -1814,29 +1439,13 @@ export function createWaveFx(canvas, options = {}) {
       }
 
       const state = evaluateCardWave(w, elapsedSec, cards.bounds);
-
-      if (w.hasWarp && !w.burnMode && state.launched && state.energy <= 0.001 && w.settledAtMs === null) {
-        w.settledAtMs = elapsedMs;
-      }
-      const settleT = w.hasWarp && !w.burnMode && w.settledAtMs !== null
-        ? Math.min(1, Math.max(0, (elapsedMs - w.settledAtMs) / SETTLE_MS))
-        : 0;
-      const screenAlpha = w.hasWarp
-        ? (w.burnMode ? burnAlpha : (1 - settleT * settleT * (3 - 2 * settleT)) * outGain)
-        : 0;
-      const wavePhase = !state.launched
-        ? "anticipation"
-        : (w.hasWarp && !w.burnMode && w.settledAtMs !== null ? "settle" : "travel");
+      const wavePhase = !state.launched ? "anticipation" : "travel";
 
       if (typeof w.onFrame === "function") {
         w.onFrame({
           phase: wavePhase,
           progress: Math.min(1, elapsedMs / totalMs),
-          burnProgress,
-          burnAlpha,
           elapsedMs,
-          settleT,
-          screenAlpha,
           radius: state.radius,
           spine: state.spine,
           originX: state.ox,
@@ -1885,27 +1494,7 @@ export function createWaveFx(canvas, options = {}) {
       gl.uniform4f(u.uRimKnobs, P.rimSoftness, P.rimUnevenness, P.rimPulse, P.hairlineWidth);
       gl.uniform2f(u.uHairKnobs, P.hairlineOpacity, P.hairlineWhite);
       gl.uniform3fv(u.uLumps, lumps);
-
-      if (w.hasWarp) {
-        const bindSlot = (unitBase, slot, fallbackTex) => {
-          gl.activeTexture(gl.TEXTURE0 + unitBase);
-          gl.bindTexture(gl.TEXTURE_2D, slot?.sharp || fallbackTex);
-          gl.activeTexture(gl.TEXTURE0 + unitBase + 1);
-          gl.bindTexture(gl.TEXTURE_2D, slot?.soft?.tex || slot?.sharp || fallbackTex);
-          gl.activeTexture(gl.TEXTURE0 + unitBase + 2);
-          gl.bindTexture(gl.TEXTURE_2D, slot?.softer?.tex || slot?.sharp || fallbackTex);
-        };
-        bindSlot(0, slots.leaving, emptyTex);
-        const lr = w.leavingRect;
-        const dy = cards.scrollDy || 0;
-        gl.uniform4f(u.uLeavingRect, lr.left, lr.top - dy, lr.width, lr.height);
-        gl.uniform4f(u.uWarpFlags, w.burnMode ? 2 : 1, w.singleScreen ? 1 : 0, screenAlpha, 36 * w.k);
-        gl.uniform4f(u.uLensKnobs, 22 * w.k, 77 * w.k, 135 * w.k, w.burnMode ? 0.42 : 0.78);
-        gl.uniform4f(u.uPullKnobs, 540 * w.k, 144 * w.k, 54 * w.k, 144 * w.k);
-        gl.uniform2f(u.uSoftLevels, 4.2 * w.k, 10.8 * w.k);
-      } else {
-        gl.uniform4f(u.uWarpFlags, 0, 0, 0, 36 * w.k);
-      }
+      gl.uniform1f(u.uPerCardMode, w.perCardWave ? 1 : 0);
 
       const pad = 72;
       const sx = Math.max(0, Math.floor((cards.bounds.x - pad) * dpr));
@@ -1936,7 +1525,7 @@ export function createWaveFx(canvas, options = {}) {
         gl.uniform1f(du.uScale, dpr);
         gl.uniform2f(du.uPx, widthPx, heightPx);
         gl.uniform1f(du.uAlphaGain, Math.min(1, w.intensity * outGain));
-        gl.uniform1f(du.uBurnMode, w.burnMode ? 1 : 0);
+        gl.uniform1f(du.uBurnMode, w.perCardWave ? 1 : 0);
         gl.uniform1i(du.uCardCount, cards.count);
         gl.uniform4fv(du.uCardRects, cards.rectsData);
         gl.uniform4fv(du.uCardMeta, cards.metaData);
@@ -1990,9 +1579,7 @@ export function createWaveFx(canvas, options = {}) {
     outgoingCardEls = null,
     cachedIncomingBoxes = null,
     cachedOutgoingEntries = null,
-    leavingSnap = null,
-    singleScreen = false,
-    burnMode = false,
+    perCardWave = false,
     scrollEl = null,
     cardRects = null,
     cardRadius = 18,
@@ -2064,13 +1651,13 @@ export function createWaveFx(canvas, options = {}) {
       }
     }
 
-    if (burnMode && !singleScreen && outgoingEntries.length > 0 && !outgoingEntries.every((e) => Number.isFinite(e.burnDelayMs))) {
+    if (perCardWave && outgoingEntries.length > 0 && !outgoingEntries.every((e) => Number.isFinite(e.waveDelayMs))) {
       const vis = [];
       for (const entry of outgoingEntries) {
-        if (entry.top < viewH + 40 && entry.top + entry.height > -40) {
+        if (entry.top < viewH + 72 && entry.top + entry.height > -72) {
           vis.push({ entry, cy: entry.top + entry.height * 0.5 });
         } else {
-          entry.burnDelayMs = 0;
+          entry.waveDelayMs = 0;
         }
       }
       if (vis.length > 0) {
@@ -2085,8 +1672,8 @@ export function createWaveFx(canvas, options = {}) {
           item.row = rows;
         }
         const totalRows = rows + 1;
-        const stepMs = totalRows > 1 ? Math.min(160, 420 / (totalRows - 1)) : 0;
-        for (const item of vis) item.entry.burnDelayMs = item.row * stepMs;
+        const stepMs = totalRows > 1 ? Math.min(115, 320 / (totalRows - 1)) : 0;
+        for (const item of vis) item.entry.waveDelayMs = item.row * stepMs;
       }
     }
 
@@ -2133,35 +1720,25 @@ export function createWaveFx(canvas, options = {}) {
 
     const k = Math.min(1.65, Math.max(0.68, Math.sqrt((bounds.w * bounds.h) / (393 * 852))));
     const isCenter = modeId === 2;
-    const isBurn = Boolean(burnMode && !singleScreen);
-    const preset = makeCardPreset(isCenter, k, isBurn);
-    if (singleScreen && !isBurn) {
-      preset.travel = Math.min(preset.travel, 0.38);
-      preset.particleLife = Math.min(preset.particleLife, 0.42);
+    const isPerCard = Boolean(perCardWave && (outgoingEntries.length > 0 || incomingEntries.length > 0));
+    const preset = makeCardPreset(isCenter, k, isPerCard);
+
+    let maxDelayMs = 0;
+    for (const e of outgoingEntries) {
+      if (Number.isFinite(e.waveDelayMs) && e.waveDelayMs > maxDelayMs) maxDelayMs = e.waveDelayMs;
+    }
+    for (const e of incomingEntries) {
+      if (Number.isFinite(e.waveDelayMs) && e.waveDelayMs > maxDelayMs) maxDelayMs = e.waveDelayMs;
     }
 
-    let hasWarp = false;
-    if (leavingSnap?.canvas && (singleScreen || isBurn)) {
-      hasWarp = uploadSnapshotToSlot(slots.leaving, leavingSnap.canvas, leavingSnap.scale || 1, 4.2 * k, 10.8 * k);
-    }
-
-    const activeBurn = isBurn && hasWarp;
-    let totalSec;
-    if (activeBurn) {
-      totalSec = 1.72;
-    } else if (singleScreen && hasWarp) {
-      totalSec = 0.46;
-    } else {
-      totalSec = Math.max(
-        hasWarp ? preset.anticipation + preset.travel * 0.72 + (SETTLE_MS / 1000) + 0.04 : 0,
-        preset.anticipation + Math.max(
+    const totalSec = isPerCard
+      ? maxDelayMs / 1000 + 1.12
+      : preset.anticipation + Math.max(
           preset.travel * 0.65,
           preset.linger + preset.rimFade,
           preset.linger + preset.hairlineLinger + preset.hairlineFade,
           preset.particleLife
-        )
-      );
-    }
+        );
     const particles = buildParticles(preset.particleCount, preset.particleSize, preset.particleLife);
 
     if (activeWaves.length >= 3) {
@@ -2188,11 +1765,7 @@ export function createWaveFx(canvas, options = {}) {
       k,
       preset,
       totalSec,
-      hasWarp,
-      burnMode: activeBurn,
-      singleScreen: Boolean(singleScreen),
-      leavingRect: leavingSnap?.rect || { left: 0, top: 0, width: 0, height: 0 },
-      settledAtMs: null,
+      perCardWave: isPerCard,
       particles,
       dotArray: new Float32Array(particles.length * 3),
       fadeOutStartMs: 0,
@@ -2270,16 +1843,12 @@ export function createWaveFx(canvas, options = {}) {
       reducedMQ.removeEventListener("change", onMotionChange);
       canvas.removeEventListener("webglcontextlost", onContextLost);
       if (gl && !gl.isContextLost()) {
-        destroyBlurSlot(slots?.leaving);
-        if (emptyTex) gl.deleteTexture(emptyTex);
         gl.deleteBuffer(quadBuf);
         gl.deleteBuffer(dotBuf);
         gl.deleteVertexArray(vao);
         gl.deleteVertexArray(dotVao);
         gl.deleteProgram(prog);
         gl.deleteProgram(dotProg);
-        if (halfProg) gl.deleteProgram(halfProg);
-        if (blurProg) gl.deleteProgram(blurProg);
         gl.getExtension("WEBGL_lose_context")?.loseContext();
       }
       gl = null;

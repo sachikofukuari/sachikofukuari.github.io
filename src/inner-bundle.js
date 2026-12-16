@@ -19,7 +19,3 @@ export {
   getGearIllustrationSvg,
   getToolMonogramHtml,
 } from "./icons.js";
-export {
-  captureWarpTarget,
-  warmSnapshotAssets,
-} from "./dom-snapshot.js";

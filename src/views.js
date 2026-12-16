@@ -46,7 +46,7 @@ function renderBannerHtml(p) {
   if (!bannerSrc || bannerSrc === "#") return getDefaultBannerSvg();
 
   const webpSrc = rawWebp ? safeUrl(rawWebp) : "";
-  const imgTag = `<img src="${esc(bannerSrc)}" alt="Profile banner" width="2400" height="900" loading="eager" fetchpriority="high" decoding="async" crossorigin="anonymous" data-fallback="true" data-kind="banner">`;
+  const imgTag = `<img src="${esc(bannerSrc)}" alt="Profile banner" width="2400" height="900" loading="eager" fetchpriority="high" decoding="sync" crossorigin="anonymous" data-fallback="true" data-kind="banner">`;
   if (webpSrc && webpSrc !== "#") {
     return `<picture><source srcset="${esc(webpSrc)}" type="image/webp">${imgTag}</picture>`;
   }

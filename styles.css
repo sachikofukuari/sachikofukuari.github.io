@@ -94,6 +94,21 @@
 *::after {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+input,
+textarea,
+[contenteditable="true"] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+img,
+svg {
+  -webkit-user-drag: none;
 }
 
 html,
@@ -717,7 +732,17 @@ body[data-transitioning="true"] .intro-stage {
 }
 
 .is-warping-card {
-  will-change: transform, opacity;
+  will-change: transform, opacity, filter;
+  mask-clip: no-clip;
+  -webkit-mask-clip: no-clip;
+  mask-origin: border-box;
+  -webkit-mask-origin: border-box;
+  mask-size: calc(100% + 160px) calc(100% + 160px);
+  -webkit-mask-size: calc(100% + 160px) calc(100% + 160px);
+  mask-position: -80px -80px;
+  -webkit-mask-position: -80px -80px;
+  mask-repeat: no-repeat;
+  -webkit-mask-repeat: no-repeat;
 }
 
 @keyframes bloom-card-in {
@@ -741,7 +766,7 @@ body[data-transitioning="true"] .intro-stage {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="paused"]) body[data-stage="open"] .portfolio-view-inner.is-bloom-entering :is(.hero-card, .widget-card, .section-head-centered, .filter-pills, .use-card, .work-card, .glass-panel, .link-row-card) {
+  :root:not([data-motion="paused"]) body[data-stage="open"] .portfolio-view-inner.is-bloom-entering :is(.hero-card, .widget-card, .section-head-centered, .filter-pills, .use-card, .work-card, .glass-panel, .link-row-card, [data-wave-card], [data-wave-auto="true"]) {
     opacity: 0;
     animation: bloom-card-in 0.72s cubic-bezier(0.22, 1, 0.36, 1) calc(0.76s + var(--bloom-i, 0) * 120ms) both;
   }
@@ -752,7 +777,7 @@ body[data-transitioning="true"] .intro-stage {
   }
 }
 
-body[data-stage="intro"] .portfolio-view-inner :is(.hero-card, .sakura-deco, .widget-card, .section-head-centered, .filter-pills, .use-card, .work-card, .glass-panel, .link-row-card) {
+body[data-stage="intro"] .portfolio-view-inner :is(.hero-card, .sakura-deco, .widget-card, .section-head-centered, .filter-pills, .use-card, .work-card, .glass-panel, .link-row-card, [data-wave-card], [data-wave-auto="true"]) {
   opacity: 0;
   transform: translate3d(0, 10px, 0) scale(0.988);
   pointer-events: none;
@@ -2150,7 +2175,7 @@ button.use-card:focus-visible .use-card-visual {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  :root:not([data-motion="paused"]) :is(.hero-card, .widget-card, .use-card, .work-card, .glass-panel, .link-row-card)::before {
+  :root:not([data-motion="paused"]) :is(.hero-card, .widget-card, .use-card, .work-card, .glass-panel, .link-row-card, [data-wave-card], [data-wave-auto="true"])::before {
     content: "";
     position: absolute;
     inset: 0;
@@ -2167,7 +2192,7 @@ button.use-card:focus-visible .use-card-visual {
     transition: opacity 0.28s ease;
   }
 
-  :root:not([data-motion="paused"]) :is(.hero-card, .widget-card, .use-card, .work-card, .glass-panel, .link-row-card)::after {
+  :root:not([data-motion="paused"]) :is(.hero-card, .widget-card, .use-card, .work-card, .glass-panel, .link-row-card, [data-wave-card], [data-wave-auto="true"])::after {
     content: "";
     position: absolute;
     inset: 0;
@@ -2190,8 +2215,8 @@ button.use-card:focus-visible .use-card-visual {
     transition: opacity 0.28s ease;
   }
 
-  :root:not([data-motion="paused"]) :is(.hero-card, .widget-card, .use-card, .work-card, .glass-panel, .link-row-card).is-card-lit::before,
-  :root:not([data-motion="paused"]) :is(.hero-card, .widget-card, .use-card, .work-card, .glass-panel, .link-row-card).is-card-lit::after {
+  :root:not([data-motion="paused"]) :is(.hero-card, .widget-card, .use-card, .work-card, .glass-panel, .link-row-card, [data-wave-card], [data-wave-auto="true"]).is-card-lit::before,
+  :root:not([data-motion="paused"]) :is(.hero-card, .widget-card, .use-card, .work-card, .glass-panel, .link-row-card, [data-wave-card], [data-wave-auto="true"]).is-card-lit::after {
     opacity: 1;
   }
 }
@@ -2372,6 +2397,38 @@ body[data-stage="open"] .bottom-nav {
   opacity: 1;
 }
 
+.nav-wave-sheen {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.nav-wave-sheen-band {
+  position: absolute;
+  top: -18%;
+  bottom: -18%;
+  left: 0;
+  width: 140px;
+  border-radius: 999px;
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(196, 226, 255, 0.38) 18%,
+    rgba(234, 98, 162, 0.44) 38%,
+    rgba(255, 238, 246, 0.86) 50%,
+    rgba(255, 226, 182, 0.48) 64%,
+    rgba(240, 148, 206, 0.36) 82%,
+    transparent 100%
+  );
+  filter: blur(4px);
+}
+
 .bottom-nav-btn {
   position: relative;
   overflow: hidden;
@@ -2411,8 +2468,10 @@ body[data-stage="open"] .bottom-nav {
 
 .bottom-nav-btn[aria-current="page"] {
   color: var(--pill-active-text);
-  font-weight: 600;
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45);
+  font-weight: 500;
+  text-shadow:
+    0 0 0.55px currentColor,
+    0 1px 0 rgba(255, 255, 255, 0.48);
 }
 
 .bottom-nav-btn[aria-current="page"] .nav-icon,

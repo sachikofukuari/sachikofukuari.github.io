@@ -183,20 +183,54 @@ export function createUiFx({
       return;
     }
 
-    pillState.movingRight = nextLeft >= pillState.targetLeft;
+    const movingRight = nextLeft >= pillState.targetLeft;
+    const tabChanged = Math.abs(nextLeft - pillState.targetLeft) >= 1 || Math.abs(nextRight - pillState.targetRight) >= 1;
+    pillState.movingRight = movingRight;
     pillState.targetLeft = nextLeft;
     pillState.targetRight = nextRight;
     setPillSliding(true);
+    if (tabChanged) pulseNavWave(activeBtn, movingRight);
     if (!pillState.raf) {
       pillState.lastTs = 0;
       pillState.raf = requestAnimationFrame(stepNavPill);
     }
   }
 
+  let navWaveAnim = null;
+  function pulseNavWave(activeBtn, movingRight) {
+    const band = bottomNav?.querySelector(".nav-wave-sheen-band");
+    if (!band || !bottomNav || reducedMotionMQ.matches || isPaused()) return;
+    const navW = Math.max(120, bottomNav.offsetWidth);
+    const prevMidX = (pillState.left + pillState.right) * 0.5;
+    const targetMidX = activeBtn.offsetLeft + activeBtn.offsetWidth * 0.5;
+    const bandHalf = 70;
+    const startX = (Number.isFinite(prevMidX) ? prevMidX : targetMidX) - bandHalf;
+    const overshot = (movingRight ? 28 : -28);
+    const endX = Math.max(-bandHalf, Math.min(navW - bandHalf, targetMidX - bandHalf + overshot));
+    if (navWaveAnim) {
+      navWaveAnim.cancel();
+      navWaveAnim = null;
+    }
+    navWaveAnim = band.animate(
+      [
+        { transform: `translate3d(${startX.toFixed(1)}px, 0, 0) scaleX(0.75)`, opacity: 0 },
+        { transform: `translate3d(${((startX + endX) * 0.5).toFixed(1)}px, 0, 0) scaleX(1.35)`, opacity: 0.92, offset: 0.36 },
+        { transform: `translate3d(${endX.toFixed(1)}px, 0, 0) scaleX(1.0)`, opacity: 0 },
+      ],
+      { duration: 480, easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "none" }
+    );
+    navWaveAnim.onfinish = () => { navWaveAnim = null; };
+    navWaveAnim.oncancel = () => { navWaveAnim = null; };
+  }
+
+  let lastObservedNavW = bottomNav ? bottomNav.offsetWidth : 0;
   const navRo = bottomNav
     ? new ResizeObserver(() => {
+        const w = bottomNav.offsetWidth;
+        if (Math.abs(w - lastObservedNavW) < 2) return;
+        lastObservedNavW = w;
         navMetrics = null;
-        syncNavPill(true);
+        if (!pillState.raf) syncNavPill(true);
       })
     : null;
   if (navRo && bottomNav) {
@@ -435,7 +469,7 @@ export function createUiFx({
   }
 
   // 4. rAF-Coalesced Specular Rim + Magnetic Utility Pull (fine-pointer desktop only)
-  const CARD_SELECTOR = ".hero-card, .widget-card, .use-card, .work-card, .glass-panel, .link-row-card";
+  const CARD_SELECTOR = ".hero-card, .widget-card, .use-card, .work-card, .glass-panel, .link-row-card, [data-wave-card], [data-wave-auto=\"true\"]";
   const MAG_SELECTOR = ".back-intro-btn, .util-icon-btn";
   let activeLitCard = null;
   let activeLitCardRect = null;
