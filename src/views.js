@@ -35,7 +35,7 @@ function splitDisplayName(p) {
 function renderAvatarMarkup(avatarSrc, altText) {
   const cleanSrc = avatarSrc ? safeUrl(avatarSrc) : "";
   return cleanSrc && cleanSrc !== "#"
-    ? `<img src="${esc(cleanSrc)}" alt="${esc(altText)}" data-fallback="true" data-kind="avatar" data-live-avatar="true">`
+    ? `<img src="${esc(cleanSrc)}" alt="${esc(altText)}" crossorigin="anonymous" data-fallback="true" data-kind="avatar" data-live-avatar="true">`
     : getDefaultAvatarSvg();
 }
 
@@ -46,7 +46,7 @@ function renderBannerHtml(p) {
   if (!bannerSrc || bannerSrc === "#") return getDefaultBannerSvg();
 
   const webpSrc = rawWebp ? safeUrl(rawWebp) : "";
-  const imgTag = `<img src="${esc(bannerSrc)}" alt="Profile banner" width="2400" height="900" loading="eager" fetchpriority="high" decoding="async" data-fallback="true" data-kind="banner">`;
+  const imgTag = `<img src="${esc(bannerSrc)}" alt="Profile banner" width="2400" height="900" loading="eager" fetchpriority="high" decoding="async" crossorigin="anonymous" data-fallback="true" data-kind="banner">`;
   if (webpSrc && webpSrc !== "#") {
     return `<picture><source srcset="${esc(webpSrc)}" type="image/webp">${imgTag}</picture>`;
   }
@@ -112,7 +112,7 @@ function renderHomeWidgetsHtml({ musicCtrl, vitalsCtrl, loc, uiStr }) {
   const coverSrc = song?.cover ? safeUrl(song.cover) : "";
   const thumbHtml =
     coverSrc && coverSrc !== "#"
-      ? `<img src="${esc(coverSrc)}" alt="${esc(song.title || "Favourite song")}" data-fallback="true" data-kind="music">`
+      ? `<img src="${esc(coverSrc)}" alt="${esc(song.title || "Favourite song")}" crossorigin="anonymous" data-fallback="true" data-kind="music">`
       : getSmallIconSvg("ytMusic");
 
   const isLive = vitalsCtrl.isLiveNow();
@@ -210,7 +210,7 @@ function renderUseCardHtml(item, loc, { interactive }) {
   const imgSrc = item.image ? safeUrl(item.image) : "";
   const visualHtml =
     imgSrc && imgSrc !== "#"
-      ? `<img src="${esc(imgSrc)}" alt="${esc(title)}" loading="lazy" data-fallback="true" data-kind="gear" data-icon-type="${esc(item.iconType || "palette")}">`
+      ? `<img src="${esc(imgSrc)}" alt="${esc(title)}" loading="lazy" crossorigin="anonymous" data-fallback="true" data-kind="gear" data-icon-type="${esc(item.iconType || "palette")}">`
       : item.badge
         ? getToolMonogramHtml(item.badge, item.accent)
         : getGearIllustrationSvg(item.iconType);
@@ -265,7 +265,7 @@ export function renderToolsView({ data, currentLang, activeUseFilter, loc }) {
   const interactive = activeFilter === "Peripherals";
 
   return `
-    <div class="portfolio-view-inner">
+    <div class="portfolio-view-inner portfolio-view-catalog">
       <div class="section-head-centered">
         <h1 id="view-heading" class="section-title" tabindex="-1">${esc(heading)}</h1>
         ${subtitle ? `<p class="section-subtitle">${esc(subtitle)}</p>` : ""}
@@ -299,7 +299,7 @@ function renderWorkCardHtml(work, loc) {
   const imgSrc = work.image ? safeUrl(work.image) : "";
   const coverHtml =
     imgSrc && imgSrc !== "#"
-      ? `<img src="${esc(imgSrc)}" alt="${esc(title)}" loading="lazy" data-fallback="true" data-kind="work" data-seed="${esc(work.gradientSeed || 1)}">`
+      ? `<img src="${esc(imgSrc)}" alt="${esc(title)}" loading="lazy" crossorigin="anonymous" data-fallback="true" data-kind="work" data-seed="${esc(work.gradientSeed || 1)}">`
       : getWorkCoverSvg(work.gradientSeed || 1);
 
   return `
@@ -349,7 +349,7 @@ export function renderWorksView({ data, activeWorkFilter, loc }) {
 
   if (works.length === 0) {
     return `
-      <div class="portfolio-view-inner">
+      <div class="portfolio-view-inner portfolio-view-catalog">
         <div class="section-head-centered">
           <h1 id="view-heading" class="section-title" tabindex="-1">${esc(heading)}</h1>
           ${subtitle ? `<p class="section-subtitle">${esc(subtitle)}</p>` : ""}
@@ -366,7 +366,7 @@ export function renderWorksView({ data, activeWorkFilter, loc }) {
   const filtered = activeWorkFilter === "All" ? works : works.filter((w) => w.category === activeWorkFilter);
 
   return `
-    <div class="portfolio-view-inner">
+    <div class="portfolio-view-inner portfolio-view-catalog">
       <div class="section-head-centered">
         <h1 id="view-heading" class="section-title" tabindex="-1">${esc(heading)}</h1>
         ${subtitle ? `<p class="section-subtitle">${esc(subtitle)}</p>` : ""}

@@ -15,10 +15,13 @@
 
 window.PORTFOLIO_DATA = {
   // 0. OPTIONAL BACKEND WORKER (1-LINE UPGRADE)
-  // Leave "" for 100% static GitHub Pages. Set your Cloudflare Worker URL later
-  // (e.g. "https://portfolio-api.yourname.workers.dev") to proxy Discord & Pulsoid.
+  // Leave "" for 100% static GitHub Pages. Paste your deployed mimipulse-relay
+  // Cloudflare Worker URL later (e.g. "https://mimipulse-relay.yourname.workers.dev")
+  // to stream live heart rate from MimiPulse. Set avatarProxy: true only if the
+  // Worker exposes `/discord-avatar/:id`.
   backend: {
-    workerUrl: "",
+    workerUrl: "https://mimipulse-relay.imariuwu.workers.dev",
+    avatarProxy: false,
   },
 
   // 1. LANDING / INTRO SCREEN
@@ -75,7 +78,7 @@ window.PORTFOLIO_DATA = {
     },
   },
 
-  // 4. VITALS WIDGET (RIGHT HOME WIDGET)
+  // 4. VITALS WIDGET (RIGHT HOME WIDGET — MIMIPULSE RELAY)
   vitals: {
     heading: "vitals",
     timezone: "Asia/Ho_Chi_Minh",
@@ -83,8 +86,8 @@ window.PORTFOLIO_DATA = {
     liveLabel: "live",
     offlineNote: "monitor not on right now",
     localTimeLabel: "local time",
-    pulsoidWsUrl: "wss://dev.pulsoid.net/api/v1/data/real_time?access_token=859d5fed-9af3-4f09-bc8f-98cd4c5df159&response_mode=legacy_json",
-    offlineTimeoutMs: 15000,
+    pulsoidWsUrl: "",
+    offlineTimeoutMs: 20000,
     vi: {
       heading: "nhịp tim",
       liveLabel: "trực tiếp",

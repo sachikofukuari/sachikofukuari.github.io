@@ -1,0 +1,30 @@
+{
+  "name": "mimipulse-relay",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-14",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "PULSE_HUB", "class_name": "PulseHub" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["PulseHub"] }
+  ],
+  "vars": {
+    "ALLOWED_ORIGINS": "https://sachikofukuari.github.io,http://127.0.0.1:8780,http://localhost:8780",
+    "STALE_MS": "20000"
+  }
+}

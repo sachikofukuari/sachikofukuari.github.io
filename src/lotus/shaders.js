@@ -7,7 +7,7 @@
  * 5. Full-depth meadow, pollen, firefly & 3-ring petal-landing point sprites
  */
 
-export function compileProgram(targetGl, vSrc, fSrc) {
+export function compileProgram(targetGl, vSrc, fSrc, tfVaryings = null) {
   const prog = targetGl.createProgram();
   const attached = [];
   for (const [src, type] of [
@@ -25,6 +25,9 @@ export function compileProgram(targetGl, vSrc, fSrc) {
     targetGl.attachShader(prog, sh);
     attached.push(sh);
   }
+  if (Array.isArray(tfVaryings) && tfVaryings.length > 0) {
+    targetGl.transformFeedbackVaryings(prog, tfVaryings, targetGl.INTERLEAVED_ATTRIBS);
+  }
   targetGl.linkProgram(prog);
   for (const sh of attached) targetGl.deleteShader(sh);
   if (!targetGl.getProgramParameter(prog, targetGl.LINK_STATUS)) {
@@ -32,6 +35,134 @@ export function compileProgram(targetGl, vSrc, fSrc) {
   }
   return prog;
 }
+
+export const HALO_VERT = `#version 300 es
+in vec2 pos;
+out vec2 vUv;
+void main() {
+  gl_Position = vec4(pos, 0.0, 1.0);
+  vUv = pos * 0.5 + 0.5;
+}`;
+
+export const HALO_FRAG = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform vec2 uSize;
+uniform float uTime;
+uniform vec4 uHalo;   // x: travel (0..1), y: vignetteMix (0..1), z: strength (0..1), w: inward (0/1)
+uniform vec2 uOrigin; // lotus UV center (e.g. 0.5, 0.44 in GL bottom-up coords)
+out vec4 fragColor;
+
+float haloHash(vec2 p) {
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 34.23);
+  return fract(p.x * p.y);
+}
+
+float haloDust(vec2 p, float scale, float t, float seed) {
+  vec2 g = p * scale;
+  vec2 cell = floor(g);
+  vec2 f = fract(g) - 0.5;
+  float h = haloHash(cell + seed);
+  if (h < 0.78) return 0.0;
+  vec2 jitter = vec2(haloHash(cell + 17.3 + seed), haloHash(cell + 43.9 + seed)) - 0.5;
+  float dist = length(f - jitter * 0.58);
+  float twinkle = 0.45 + 0.55 * sin(t * (2.1 + h * 3.1) + h * 31.4);
+  return smoothstep(0.19, 0.0, dist) * twinkle;
+}
+
+void main() {
+  float strength = uHalo.z;
+  if (strength <= 0.002) discard;
+
+  float aspect = uSize.x / max(1.0, uSize.y);
+  vec2 asp = vec2(aspect, 1.0);
+  float travel = clamp(uHalo.x, 0.0, 1.0);
+  float vigMix = clamp(uHalo.y, 0.0, 1.0);
+  bool inward = uHalo.w > 0.5;
+
+  vec3 colGold  = vec3(1.00, 0.90, 0.70);
+  vec3 colPearl = vec3(1.00, 0.96, 0.99);
+  vec3 colPink  = vec3(1.00, 0.50, 0.78);
+  vec3 colLav   = vec3(0.76, 0.56, 1.00);
+  vec3 colBlue  = vec3(0.46, 0.82, 1.00);
+
+  // 1. Outward / Inward transition crest expanding from or pulling back into the lotus
+  vec3 totalRgb = vec3(0.0);
+  if (vigMix < 0.999 && travel > 0.002) {
+    vec2 delta = (vUv - uOrigin) * asp;
+    float d = length(delta);
+    float maxSpan = length(max(uOrigin, 1.0 - uOrigin) * asp) * 0.92;
+    float frontR = mix(0.02, maxSpan, travel);
+    float ang = atan(delta.y, delta.x);
+    float wobble = (0.014 * sin(ang * 5.0 + uTime * 2.1) + 0.008 * cos(ang * 8.0 - uTime * 1.65))
+      * smoothstep(0.02, 0.24, d);
+    float bandW = 0.145;
+    float sDist = inward ? ((frontR + wobble) - d) : (d - (frontR + wobble));
+
+    float gLead  = exp(-pow((sDist - bandW * 0.18) / (bandW * 0.28), 2.0));
+    float gCore  = exp(-pow((sDist - bandW * 0.02) / (bandW * 0.20), 2.0));
+    float gPink  = exp(-pow((sDist + bandW * 0.12) / (bandW * 0.45), 2.0));
+    float gLav   = exp(-pow((sDist + bandW * 0.36) / (bandW * 0.58), 2.0));
+    float gBlue  = exp(-pow((sDist + bandW * 0.64) / (bandW * 0.74), 2.0));
+    float caustic = 0.82 + 0.18 * sin(ang * 11.0 - d * 22.0 + uTime * 4.2);
+
+    vec3 ringCol =
+      colGold  * (gLead * 0.24) +
+      colPearl * (gCore * 0.34 * caustic) +
+      colPink  * (gPink * 0.42) +
+      colLav   * (gLav  * 0.34) +
+      colBlue  * (gBlue * 0.28);
+
+    vec2 dirN = d > 0.001 ? delta / d : vec2(0.0, -1.0);
+    float ringFade = (1.0 - vigMix) * smoothstep(0.0, 0.14, travel) * (inward ? 1.0 : (1.0 - smoothstep(0.80, 1.0, travel) * 0.55));
+    float ringDust = exp(-pow((sDist + bandW * 0.14) / (bandW * 0.65), 2.0)) * ringFade;
+    if (ringDust > 0.01) {
+      vec2 dp = vUv * asp - dirN * (travel * 0.12);
+      float ds = haloDust(dp, 48.0, uTime, 1.3) + haloDust(dp + vec2(0.14, -0.09), 84.0, uTime * 1.15, 19.7) * 0.7;
+      ringCol += mix(colPearl, colPink, 0.35) * (ds * ringDust * 0.62);
+    }
+    totalRgb = ringCol * ringFade;
+  }
+
+  // 2. Floating Pastel Corner Vignette Halo (settles smoothly in viewport corners behind flowerbed)
+  if (vigMix > 0.002) {
+    vec2 q = vUv - 0.5;
+    float cAng = atan(q.y, q.x);
+    float floatWave =
+      0.048 * sin(cAng * 4.0 + uTime * 0.38) +
+      0.028 * cos(cAng * 6.0 - uTime * 0.27) +
+      0.020 * sin(uTime * 0.52 + cAng * 2.0);
+    float ellR = length(q * vec2(1.22, 1.36)) + floatWave;
+    float cornerBias = pow(clamp(abs(q.x * 2.0) * abs(q.y * 2.0) * 1.72, 0.0, 1.0), 0.75);
+    float vigZone = smoothstep(0.36, 0.78, ellR + cornerBias * 0.18) * (0.48 + 0.52 * cornerBias);
+    if (vigZone > 0.002) {
+      float outerSoft = 1.0 - 0.18 * smoothstep(0.78, 1.02, ellR);
+      float vigEnv = vigZone * outerSoft * vigMix;
+
+      float phase = fract(cAng / 6.2831853 + uTime * 0.022 + ellR * 0.18);
+      vec3 vigTint = mix(
+        mix(colPink, colLav, smoothstep(0.0, 0.45, abs(sin(phase * 6.2831853)))),
+        mix(colBlue, colGold, 0.45 + 0.45 * cos(cAng * 2.0 - uTime * 0.25)),
+        0.34 + 0.22 * sin(cAng * 4.0 + uTime * 0.32)
+      );
+      float breathe = 0.88 + 0.12 * sin(uTime * 0.75 + ellR * 3.0);
+      float vigDust = (haloDust(vUv * asp + vec2(uTime * 0.008, -uTime * 0.006), 44.0, uTime * 0.8, 7.1)
+        + haloDust(vUv * asp - vec2(uTime * 0.005, uTime * 0.009), 76.0, uTime * 0.95, 29.3) * 0.65) * vigZone * vigMix;
+
+      totalRgb += vigTint * (vigEnv * 0.38 * breathe) + mix(colPearl, colPink, 0.3) * (vigDust * 0.42);
+    }
+  }
+
+  totalRgb *= strength;
+  totalRgb = totalRgb / (vec3(1.0) + totalRgb * 0.32);
+  float peak = max(totalRgb.r, max(totalRgb.g, totalRgb.b));
+  if (peak < 0.002) discard;
+
+  vec3 rgb = clamp(totalRgb / peak, 0.0, 1.0);
+  float alpha = clamp(peak * 0.74, 0.0, 0.62);
+  fragColor = vec4(rgb * alpha, alpha);
+}`;
 
 export const BG_VERT = `#version 300 es
 in vec2 pos;
@@ -669,6 +800,7 @@ export const GLOW_FRAG = `#version 300 es
 precision highp float;
 uniform vec4 uGlowColorA; // rgb: inner col, a: opacity
 uniform vec4 uGlowColorB; // rgb: outer col, a: sharpness
+uniform vec2 uGlowRay;    // x: volumetric sanctuary ray mix (0..1), y: time
 
 in vec2 vQuad;
 out vec4 fragColor;
@@ -676,13 +808,175 @@ out vec4 fragColor;
 void main() {
   float r2 = dot(vQuad, vQuad);
   if (r2 >= 1.0) discard;
-  float edgeFade = smoothstep(1.0, 0.12, r2);
+  float edgeFade = smoothstep(0.98, 0.10, r2);
   float inner = exp(-r2 * uGlowColorB.a);
   float outer = exp(-r2 * 3.4);
   vec3 col = mix(uGlowColorB.rgb, uGlowColorA.rgb, clamp(inner * 1.15, 0.0, 1.0));
   float a = (outer * 0.52 + inner * 0.48) * edgeFade * uGlowColorA.a;
+
+  // Delicate rotating volumetric moonlight sanctuary rays behind the lotus
+  if (uGlowRay.x > 0.002 && r2 > 0.008) {
+    float ang = atan(vQuad.y, vQuad.x);
+    float r = sqrt(r2);
+    float raysA = pow(0.5 + 0.5 * cos(ang * 6.0 - uGlowRay.y * 0.14), 2.6);
+    float raysB = pow(0.5 + 0.5 * cos(ang * 10.0 + uGlowRay.y * 0.10 + 1.1), 3.4);
+    float rayEnv = smoothstep(0.08, 0.34, r) * smoothstep(0.96, 0.22, r) * exp(-r2 * 1.85);
+    float rayVal = (raysA * 0.65 + raysB * 0.35) * rayEnv * uGlowRay.x;
+    vec3 rayTint = mix(vec3(1.0, 0.88, 0.96), vec3(0.76, 0.84, 1.0), 0.36 + 0.36 * sin(ang * 2.0 + uGlowRay.y * 0.18));
+    col += rayTint * rayVal * 0.62;
+    a = min(1.0, a + rayVal * 0.26 * uGlowColorA.a);
+  }
+
+  col = min(col, vec3(1.0));
   fragColor = vec4(col * a, a);
 }`;
+
+export const WIND_SIM_VERT = `#version 300 es
+precision highp float;
+precision highp int;
+layout(location = 0) in vec4 aWindState; // xy: dispIso, zw: velIso
+
+uniform highp sampler2D uParticleTex;
+uniform vec3 uCamPos;
+uniform mat3 uViewMat;
+uniform vec4 uLens;      // focal, aspect, heightPx, maxPointSize
+uniform vec2 uAim;
+uniform vec4 uSimTime;   // x: tClock, y: dt, z: windAllowed (0/1), w: hardReset (0/1)
+uniform vec4 uCursorSeg; // prevHeadX, prevHeadY, headX, headY (NDC)
+uniform vec4 uCursorVel; // x: vxIso, y: vyIso, z: speedNorm, w: activeFlag
+
+out vec4 vNextState;
+
+void main() {
+  if (uSimTime.w > 0.5) {
+    vNextState = vec4(0.0);
+    return;
+  }
+
+  int pid = gl_VertexID;
+  int pRow = pid >> 8;
+  int pCol = (pid & 255) * 3;
+  vec4 aBase = texelFetch(uParticleTex, ivec2(pCol, pRow), 0);
+  vec4 aStyle = texelFetch(uParticleTex, ivec2(pCol + 1, pRow), 0);
+
+  if (aStyle.w > 0.5 || aBase.w <= 0.001) {
+    vNextState = vec4(0.0);
+    return;
+  }
+
+  vec2 disp = aWindState.xy;
+  vec2 vel = aWindState.zw;
+  float dt = uSimTime.y;
+  float t = uSimTime.x;
+
+  if (uSimTime.z < 0.5) {
+    float damp = exp(-dt * 5.0);
+    disp *= damp;
+    vel *= damp;
+    if (dot(disp, disp) + dot(vel, vel) < 1e-6) {
+      disp = vec2(0.0);
+      vel = vec2(0.0);
+    }
+    vNextState = vec4(disp, vel);
+    return;
+  }
+
+  float tile = aStyle.x;
+  float seed = aStyle.y;
+  float ang = seed * 53.0;
+  float blossom = step(15.9, tile);
+  float dust = step(31.9, tile);
+  float bug = step(32.9, tile);
+  float light = max(blossom, dust);
+
+  float x = aBase.x;
+  float y = aBase.y;
+  float z = aBase.z;
+  float gust = sin(t * 1.05 - z * 0.26 + x * 0.30) + 0.36 * sin(t * 0.62 + x * 0.52 + z * 0.18);
+  float flex = mix(0.065, 0.145, blossom) * (0.76 + 0.32 * seed);
+  x += gust * flex + 0.02 * sin(t * 1.65 + ang);
+  y += flex * (0.26 * cos(t * 1.05 - z * 0.26 + x * 0.30) - 0.15 * gust * gust);
+  if (dust > 0.5 && bug < 0.5) {
+    y += sin(t * 0.24 + ang) * 0.65;
+    x += cos(t * 0.15 + ang) * 0.48;
+  }
+  if (bug > 0.5) {
+    x += 0.45 * sin(t * (0.55 + 0.22 * seed) + ang) + 0.14 * cos(t * 1.12 + ang);
+    y += 0.22 * sin(t * 0.88 + ang * 1.25);
+    z += 0.35 * cos(t * 0.48 + ang * 1.55);
+  }
+
+  vec3 view = uViewMat * (vec3(x, y, z) - uCamPos);
+  float dep = view.z;
+  float depthWind = (1.0 - smoothstep(7.5, 31.0, dep)) * step(0.55, dep);
+
+  if (depthWind > 0.001 && uCursorVel.w > 0.5 && uCursorVel.z > 0.015) {
+    vec2 qRest = vec2((view.x * uLens.x) / uLens.y, view.y * uLens.x) / max(0.1, dep) + vec2(uAim.x * 0.032, uAim.y * 0.020);
+    vec2 curPos = qRest + vec2(disp.x / uLens.y, disp.y);
+    vec2 pIso = vec2(curPos.x * uLens.y, curPos.y);
+    vec2 aIso = vec2(uCursorSeg.x * uLens.y, uCursorSeg.y);
+    vec2 bIso = vec2(uCursorSeg.z * uLens.y, uCursorSeg.w);
+    vec2 ab = bIso - aIso;
+    float ab2 = dot(ab, ab);
+    float segT = ab2 > 1e-6 ? clamp(dot(pIso - aIso, ab) / ab2, 0.0, 1.0) : 1.0;
+    vec2 d = pIso - (aIso + ab * segT);
+
+    float speed = length(uCursorVel.xy);
+    float speedNorm = uCursorVel.z;
+    float rad = 0.115 + min(0.075, speedNorm * 0.045);
+    float fall = exp(-dot(d, d) / (rad * rad));
+    if (fall > 0.004) {
+      vec2 gustDir = speed > 1e-3 ? uCursorVel.xy / speed : vec2(0.0, 1.0);
+      vec2 gustPerp = vec2(-gustDir.y, gustDir.x);
+      float sideSign = clamp(dot(d, gustPerp) / max(rad * 0.55, 0.04), -1.0, 1.0);
+      float mobility = mix(0.06, 1.0, light) * (0.78 + 0.44 * seed);
+
+      vec2 targetAir = (uCursorVel.xy * 0.25 + gustPerp * (sideSign * speed * 0.11)) * mobility;
+      targetAir.y += speed * mix(0.008, 0.20, light) * (0.70 + 0.60 * fract(seed * 7.31));
+      float airborne = smoothstep(0.02, 0.16, length(disp));
+      float revisitGuard = mix(1.0, smoothstep(0.55, 2.2, speed), airborne * 0.72);
+      float catchRate = min(0.92, fall * dt * (8.5 + speed * 1.6)) * depthWind * revisitGuard;
+      vel += (targetAir - vel) * catchRate;
+      float vLen = length(vel);
+      if (vLen > 1.75) vel *= 1.75 / vLen;
+    }
+  }
+
+  vel *= exp(-dt * mix(5.8, 3.3, light));
+  disp += vel * dt;
+
+  float dLen = length(disp);
+  if (dLen > 0.46) {
+    disp *= (0.46 + 0.16 * tanh((dLen - 0.46) / 0.16)) / dLen;
+    dLen = length(disp);
+  }
+  if (dLen > 0.0004) {
+    float fallGate = 1.0 - smoothstep(0.02, 0.22, vel.y);
+    float fallSpeed = mix(0.28, 0.095 + 0.048 * fract(seed * 11.13), light);
+    float cushion = smoothstep(0.0, 0.055, dLen);
+    float glide = fallSpeed * fallGate * cushion;
+    vec2 toHome = -disp / dLen;
+    float swayEnv = light * smoothstep(0.015, 0.13, dLen) * fallGate;
+    float flutterX = sin(t * (2.5 + seed * 1.9) + seed * 41.3) * 0.075 * swayEnv;
+    float flutterY = cos(t * (3.1 + seed * 2.2) + seed * 19.7) * 0.016 * swayEnv;
+    vec2 stepBack = vec2(toHome.x * glide * 0.78 + flutterX, toHome.y * glide * 1.08 + flutterY) * dt;
+    if (length(stepBack) > dLen && fallGate > 0.8 && length(vel) < 0.02) {
+      disp = vec2(0.0);
+      vel = vec2(0.0);
+    } else {
+      disp += stepBack;
+    }
+  } else if (length(vel) < 0.003) {
+    disp = vec2(0.0);
+    vel = vec2(0.0);
+  }
+
+  vNextState = vec4(disp, vel);
+}`;
+
+export const WIND_SIM_FRAG = `#version 300 es
+precision highp float;
+void main() {}`;
 
 export const PV_VERT = `#version 300 es
 precision highp float;
@@ -691,12 +985,14 @@ in vec2 aCorner;
 in uint aParticleId;
 
 uniform highp sampler2D uParticleTex;
+uniform highp sampler2D uWindStateTex;
 uniform vec3 uCamPos;
 uniform mat3 uViewMat;
 uniform vec4 uLens;
 uniform vec4 uAction;   // x: time, y: bloom, z: flyMix, w: mouseActive
 uniform vec2 uState;    // x: settle, y: diveMix
 uniform vec2 uClose;    // x: closeTossTime (sec), y: closeTossAmp (0..1)
+uniform vec3 uWave;     // x: world radius, y: amp (0..1), z: band width
 uniform vec2 uAim;
 uniform vec2 uOverlay;
 uniform float uTilePx;
@@ -775,21 +1071,30 @@ void main() {
   vec3 landNormal = vec3(0.0, 1.0, 0.0);
   float closeHang = 0.0;
 
+  float waveRingGlow = 0.0;
   float dive = uState.y;
   if (isHeart > 0.5) {
     float bloomLift = smoothstep(0.0, 1.0, bloom) * 2.10;
     float heartScale = 1.0 + bloom * 0.40 + settle * 0.08;
     vec3 anchor = vec3(0.0, 0.42 + bloomLift, 8.5);
     float hReveal = smoothstep(0.24, 0.88, bloom);
+    float isAscend = step(0.48, seed) * smoothstep(0.32, 0.90, bloom);
+    float ascCycle = fract(t * (0.09 + 0.06 * seed) + seed * 3.7);
+    float ascEnv = sin(ascCycle * 3.14159265);
+    float ascAngle = ang + ascCycle * 3.8 * (seed > 0.74 ? 1.0 : -1.0);
+    float ascR = (0.35 + ascCycle * 1.35) * heartScale;
     float lx = aBase.x * (0.65 + 0.85 * hReveal) * heartScale + 0.04 * sin(t * 1.3 + ang);
     float ly = (0.72 + 0.78 * bloom + aBase.y * (0.55 + 0.45 * hReveal)) * heartScale + 0.03 * cos(t * 1.0 + ang);
     float lz = aExtra.w * (0.65 + 0.85 * hReveal) * heartScale;
+    lx = mix(lx, cos(ascAngle) * ascR, isAscend * 0.72);
+    ly += ascCycle * 2.45 * heartScale * isAscend;
+    lz = mix(lz, sin(ascAngle) * ascR, isAscend * 0.72);
     x = anchor.x + lx;
     y = anchor.y + ly;
     z = anchor.z + lz;
-    opacity = hReveal * mix(0.75, 0.65, dive) * (0.45 + 0.55 * sin(t * 1.8 + ang) * 0.5 + 0.5);
+    opacity = hReveal * mix(0.75, 0.65, dive) * (0.45 + 0.55 * (sin(t * 1.8 + ang) * 0.5 + 0.5)) * mix(1.0, ascEnv * 1.05, isAscend);
     spriteRot = ang * 0.4 + t * 0.1;
-    scatterGlow = hReveal * 0.48 * (1.0 - settle * 0.35);
+    scatterGlow = hReveal * (0.48 + 0.32 * isAscend * ascEnv) * (1.0 - settle * 0.35);
     defocus = mix(0.0, 0.25, settle);
   } else {
     float gust = sin(t * 1.05 - z * 0.26 + x * 0.30) + 0.36 * sin(t * 0.62 + x * 0.52 + z * 0.18);
@@ -954,6 +1259,18 @@ void main() {
         z += sin(swirlAng) * rise * 0.22 * (1.0 - frontMask * 0.85);
         scatterGlow = fly * blossom * 0.72 * (1.0 - settle * 0.55);
       }
+
+      if (uWave.y > 0.001) {
+        float rWave = length(vec2(x, z - 8.5));
+        float wDelta = (rWave - uWave.x) / max(0.8, uWave.z);
+        float wEnv = exp(-wDelta * wDelta) * uWave.y;
+        float wLift = wEnv * mix(0.07, 0.24, blossom) * (1.0 - landedAmt);
+        y += wLift;
+        x += cos(radialAngle) * wLift * 0.28;
+        z += sin(radialAngle) * wLift * 0.28;
+        scatterGlow += wEnv * (0.38 + 0.52 * blossom);
+        waveRingGlow = wEnv * blossom;
+      }
     } else {
       y -= bloom * 0.22;
       opacity = 1.0 - smoothstep(0.15, 0.75, bloom);
@@ -986,7 +1303,27 @@ void main() {
   vec2 diff = p / max(0.1, dep) - uAim;
   diff.x *= uLens.y;
   float clos = exp(-dot(diff, diff) * 14.0) * uAction.w;
-  vec2 push = diff * clos * 0.12 * dep * (1.0 - dive * 0.7) * (1.0 - landedAmt);
+
+  // Outer-intro cursor wind: stateful GPU per-particle float physics; inner pages keep calm hover parting.
+  float outerStage = 1.0 - smoothstep(0.0, 0.35, dive);
+  float outerWindGate = outerStage * (1.0 - landedAmt) * (1.0 - isHeart) * (1.0 - isPad);
+  float innerPart = (1.0 - outerStage) * 0.12 * (1.0 - dive * 0.7) * (1.0 - landedAmt);
+  vec2 push = diff * dep * (clos * innerPart);
+  float windMag = 0.0;
+  if (outerWindGate > 0.001) {
+    vec4 wSt = texelFetch(uWindStateTex, ivec2(pid & 255, pid >> 8), 0);
+    vec2 windDisp = wSt.xy * outerWindGate;
+    float wDispLen = length(windDisp);
+    float wVelLen = length(wSt.zw) * outerWindGate;
+    if (wDispLen > 0.0005 || wVelLen > 0.002) {
+      float light = max(blossom, dust);
+      push += windDisp * dep;
+      float flutterSpin = sin(t * (2.8 + seed * 2.6) + ang) * min(1.0, wDispLen * 5.2) * 0.55;
+      spriteRot += (windDisp.x * 1.65 + flutterSpin) * mix(0.14, 1.0, light) * outerWindGate;
+      scatterGlow += min(wDispLen * 0.52 + wVelLen * 0.12, 0.22) * light * outerWindGate;
+      windMag = min(wDispLen * 3.0 + wVelLen * 0.5, 1.15) * outerWindGate;
+    }
+  }
   push.x /= uLens.y;
   p += push;
 
@@ -1020,7 +1357,7 @@ void main() {
   float hillTex = 0.88 + 0.24 * (0.5 + 0.5 * sin(x * 0.45 + z * 0.30) * cos(x * 0.28 - z * 0.38));
   float bright = (0.30 + 0.70 * farFade + backLift) * lit * mix(0.76, 1.02, max(blossom, isHeart));
   bright *= mix(1.0, hillTex, smoothstep(10.0, 20.0, dep));
-  bright *= 1.0 + clos * 0.30 * max(blossom, isHeart);
+  bright *= 1.0 + clos * 0.30 * max(blossom, isHeart) + waveRingGlow * 0.32 + min(windMag, 1.25) * 0.12 * max(blossom, dust);
   bright *= mix(1.0, 0.76, settle);
   bright = mix(bright, (0.94 + 0.14 * lit), landedAmt);
 

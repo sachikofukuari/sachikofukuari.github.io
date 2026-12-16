@@ -20,6 +20,10 @@ import {
   STAMEN_FRAG,
   STAMEN_VERT,
   STAR_BAKE_FRAG,
+  HALO_FRAG,
+  HALO_VERT,
+  WIND_SIM_FRAG,
+  WIND_SIM_VERT,
   compileProgram,
 } from "./lotus/shaders.js";
 
@@ -45,6 +49,15 @@ export function createLotusScene(canvas, options) {
   let exitElapsed = 0;
   let closeTossAmp = 0;
   let closeTossTime = 0;
+  let waveActive = false;
+  let waveElapsed = 0;
+  let waveDuration = 1.35;
+  let waveMaxR = 40;
+  let wavePeakAmp = 0;
+  let waveWidth = 3.8;
+  let waveRadius = 0;
+  let waveAmp = 0;
+  let waveDirection = 1;
 
   const reducedMotionMQ = window.matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -52,6 +65,8 @@ export function createLotusScene(canvas, options) {
     return {
       setBloom() {},
       setTabIndex() {},
+      setCardTransitionActive() {},
+      triggerRipple() {},
       setPaused() {},
       destroy() {},
     };
@@ -152,6 +167,8 @@ export function createLotusScene(canvas, options) {
   const stamenProg = compileProgram(gl, STAMEN_VERT, STAMEN_FRAG);
   const glowProg = compileProgram(gl, GLOW_VERT, GLOW_FRAG);
   const pvProg = compileProgram(gl, PV_VERT, PV_FRAG);
+  const windSimProg = compileProgram(gl, WIND_SIM_VERT, WIND_SIM_FRAG, ["vNextState"]);
+  const haloProg = compileProgram(gl, HALO_VERT, HALO_FRAG);
 
   function makeBufferOn(targetGl, data, target = targetGl.ARRAY_BUFFER) {
     const b = targetGl.createBuffer();
@@ -209,6 +226,15 @@ export function createLotusScene(canvas, options) {
   gl.bindBuffer(gl.ARRAY_BUFFER, glowQuadBuf);
   gl.enableVertexAttribArray(glowAttrs.aQuad);
   gl.vertexAttribPointer(glowAttrs.aQuad, 2, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+
+  const haloQuadBuf = makeBufferOn(gl, new Float32Array([-1, -1, 3, -1, -1, 3]));
+  const haloPosLoc = gl.getAttribLocation(haloProg, "pos");
+  const haloVao = gl.createVertexArray();
+  gl.bindVertexArray(haloVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, haloQuadBuf);
+  gl.enableVertexAttribArray(haloPosLoc);
+  gl.vertexAttribPointer(haloPosLoc, 2, gl.FLOAT, false, 0, 0);
   gl.bindVertexArray(null);
 
   const quadCornerBuf = makeBufferOn(gl, new Float32Array([-0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5]));
@@ -407,10 +433,12 @@ export function createLotusScene(canvas, options) {
   let heightPx = 0;
   let skyWidthPx = 0;
   let skyHeightPx = 0;
+  let skyOpenSkip = 0;
+  let cardTransitionActive = false;
   let avgGap = 16;
   let hasFreshPerfSample = false;
   let budgetAt = 0;
-  let budget = lowEnd ? 1450000 : 2000000;
+  let budget = lowEnd ? 1300000 : 1650000;
 
   let tClock = 0;
   let mx = 0;
@@ -420,6 +448,32 @@ export function createLotusScene(canvas, options) {
   let mouseTarget = 0;
   let mouseSmooth = 0;
   let lastPointerMoveMs = 0;
+  let windHasHead = false;
+  let windHeadX = 0;
+  let windHeadY = 0;
+  let windPrevHeadX = 0;
+  let windPrevHeadY = 0;
+  let windVx = 0;
+  let windVy = 0;
+  let windWakeTimer = 0;
+  let windNeedsDrain = false;
+  let windSimActive = false;
+  let windSegValid = false;
+  let windSpeedNorm = 0;
+  let windPing = 0;
+  let windTexHeight = 0;
+  let windSlotCount = 0;
+  let windStateTex = null;
+  let windTf = null;
+  const windStateBufs = [null, null];
+  const windSimVaos = [null, null];
+
+  // Below-flowerbed corner vignette halo state (0=off, 1=entering/corner vignette, 2=exiting inward)
+  let haloMode = opts.initialOpen ? 1 : 0;
+  let haloElapsed = opts.initialOpen ? 2.0 : 0;
+  let haloTravel = opts.initialOpen ? 1 : 0;
+  let haloVignette = opts.initialOpen ? 1 : 0;
+  let haloStrength = opts.initialOpen ? 1 : 0;
   let windowBlurred = false;
   let pendingFlyDown = false;
   let flyDownTimer = 0;
@@ -513,6 +567,31 @@ export function createLotusScene(canvas, options) {
     coreVao = makeInstancedVao(coreIdBuf);
     hasSortedOnce = false;
 
+    windTexHeight = meadow.texHeight;
+    windSlotCount = windTexHeight * 256;
+    const zeroWind = new Float32Array(windSlotCount * 4);
+    for (let s = 0; s < 2; s++) {
+      windStateBufs[s] = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, windStateBufs[s]);
+      gl.bufferData(gl.ARRAY_BUFFER, zeroWind, gl.DYNAMIC_COPY);
+      windSimVaos[s] = gl.createVertexArray();
+      gl.bindVertexArray(windSimVaos[s]);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+      gl.bindVertexArray(null);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    windTf = gl.createTransformFeedback();
+    windStateTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, windStateTex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 256, windTexHeight, 0, gl.RGBA, gl.FLOAT, zeroWind);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+
     const atlasData = await loadBotanicalAtlas(gl, yieldSlice, atlasUrl, prefetchedAtlasBlob);
     atlasTex = atlasData.texture;
     atlasTileSize = atlasData.tileSize;
@@ -520,7 +599,36 @@ export function createLotusScene(canvas, options) {
     gl.useProgram(pvProg);
     gl.uniform1i(pvUniforms.uImage, 0);
     gl.uniform1i(pvUniforms.uParticleTex, 1);
+    gl.uniform1i(pvUniforms.uWindStateTex, 2);
     gl.uniform1f(pvUniforms.uTilePx, atlasTileSize);
+
+    // Pre-compile Metal/ANGLE pipeline states for bloom-only programs during async boot
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(0, 0, 1, 1);
+    gl.colorMask(false, false, false, false);
+    gl.depthMask(false);
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.useProgram(haloProg);
+    gl.bindVertexArray(haloVao);
+    gl.uniform2f(haloUniforms.uSize, cachedCw, cachedCh);
+    gl.uniform1f(haloUniforms.uTime, 0);
+    gl.uniform4f(haloUniforms.uHalo, 0.25, 0.25, 1.0, 0);
+    gl.uniform2f(haloUniforms.uOrigin, 0.5, 0.44);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.useProgram(stamenProg);
+    gl.bindVertexArray(stamenVao);
+    gl.uniform3f(stUniforms.uCamPos, 0, 2.58, -8.85);
+    gl.uniformMatrix3fv(stUniforms.uViewMat, false, viewMatScratch);
+    gl.uniform4f(stUniforms.uLens, 1.72, Math.max(0.5, cachedCw / cachedCh), Math.max(2, cachedCh), 64);
+    gl.uniform4f(stUniforms.uAction, 0, 0.5, 0, 0);
+    gl.uniform2f(stUniforms.uState, 0, Math.max(0.5, cachedCw / cachedCh));
+    gl.uniform2f(stUniforms.uAim, 0, 0);
+    gl.drawElements(gl.TRIANGLES, Math.min(3, stamenMesh.indexCount), gl.UNSIGNED_SHORT, 0);
+    gl.bindVertexArray(null);
+    gl.colorMask(true, true, true, true);
+    gl.depthMask(true);
+    gl.disable(gl.SCISSOR_TEST);
     gl.useProgram(null);
 
     if (!document.hidden) windowBlurred = false;
@@ -585,6 +693,7 @@ export function createLotusScene(canvas, options) {
     uGlowCenter: gl.getUniformLocation(glowProg, "uGlowCenter"),
     uGlowColorA: gl.getUniformLocation(glowProg, "uGlowColorA"),
     uGlowColorB: gl.getUniformLocation(glowProg, "uGlowColorB"),
+    uGlowRay: gl.getUniformLocation(glowProg, "uGlowRay"),
   };
 
   const pvAttrs = {
@@ -599,10 +708,30 @@ export function createLotusScene(canvas, options) {
     uAction: gl.getUniformLocation(pvProg, "uAction"),
     uState: gl.getUniformLocation(pvProg, "uState"),
     uClose: gl.getUniformLocation(pvProg, "uClose"),
+    uWave: gl.getUniformLocation(pvProg, "uWave"),
     uAim: gl.getUniformLocation(pvProg, "uAim"),
     uOverlay: gl.getUniformLocation(pvProg, "uOverlay"),
     uTilePx: gl.getUniformLocation(pvProg, "uTilePx"),
     uImage: gl.getUniformLocation(pvProg, "uImage"),
+    uWindStateTex: gl.getUniformLocation(pvProg, "uWindStateTex"),
+  };
+
+  const windSimUniforms = {
+    uParticleTex: gl.getUniformLocation(windSimProg, "uParticleTex"),
+    uCamPos: gl.getUniformLocation(windSimProg, "uCamPos"),
+    uViewMat: gl.getUniformLocation(windSimProg, "uViewMat"),
+    uLens: gl.getUniformLocation(windSimProg, "uLens"),
+    uAim: gl.getUniformLocation(windSimProg, "uAim"),
+    uSimTime: gl.getUniformLocation(windSimProg, "uSimTime"),
+    uCursorSeg: gl.getUniformLocation(windSimProg, "uCursorSeg"),
+    uCursorVel: gl.getUniformLocation(windSimProg, "uCursorVel"),
+  };
+
+  const haloUniforms = {
+    uSize: gl.getUniformLocation(haloProg, "uSize"),
+    uTime: gl.getUniformLocation(haloProg, "uTime"),
+    uHalo: gl.getUniformLocation(haloProg, "uHalo"),
+    uOrigin: gl.getUniformLocation(haloProg, "uOrigin"),
   };
 
   function isBackgrounded() {
@@ -664,6 +793,9 @@ export function createLotusScene(canvas, options) {
     dCurve: 0,
     closeTossTime: 0,
     closeTossAmp: 0,
+    waveRadius: 0,
+    waveAmp: 0,
+    waveWidth: 3.8,
     glowReady: false,
     pvReady: false,
   };
@@ -681,10 +813,11 @@ export function createLotusScene(canvas, options) {
     }
   }
 
-  function drawGlowBillboard(cx, cy, cz, radius, rA, gA, bA, opA, rB, gB, bB, sharpB) {
+  function drawGlowBillboard(cx, cy, cz, radius, rA, gA, bA, opA, rB, gB, bB, sharpB, rayMix = 0) {
     gl.uniform4f(glowUniforms.uGlowCenter, cx, cy, cz, radius);
     gl.uniform4f(glowUniforms.uGlowColorA, rA, gA, bA, opA);
     gl.uniform4f(glowUniforms.uGlowColorB, rB, gB, bB, sharpB);
+    gl.uniform2f(glowUniforms.uGlowRay, rayMix, frame.tClock);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
@@ -700,12 +833,15 @@ export function createLotusScene(canvas, options) {
       gl.bindTexture(gl.TEXTURE_2D, atlasTex);
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, particleTex);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, windStateTex);
       gl.uniform3f(pvUniforms.uCamPos, frame.camX, frame.camY, frame.camZ);
       gl.uniformMatrix3fv(pvUniforms.uViewMat, false, frame.viewMat);
       gl.uniform4f(pvUniforms.uLens, frame.focal, frame.aspect, frame.heightPx, frame.maxPointSize);
       gl.uniform4f(pvUniforms.uAction, frame.tClock, frame.bloomMix, frame.flyMix, frame.mouseActive);
       gl.uniform2f(pvUniforms.uState, frame.settleMix, frame.dCurve);
       gl.uniform2f(pvUniforms.uClose, frame.closeTossTime, frame.closeTossAmp);
+      gl.uniform3f(pvUniforms.uWave, frame.waveRadius, frame.waveAmp, frame.waveWidth);
       gl.uniform2f(pvUniforms.uAim, frame.ax, frame.ay);
       frame.pvReady = true;
     }
@@ -721,6 +857,7 @@ export function createLotusScene(canvas, options) {
     if (isBackgrounded() && hasPaintedOnce) return;
 
     const isReduced = reducedMotionMQ.matches;
+    const haloAnimating = (haloMode === 1 && haloElapsed < 1.5) || (haloMode === 2 && haloStrength > 0.002);
     const animating =
       Boolean(flyDownTimer) ||
       Math.abs(bloomTarget - bloomMix) > 0.003 ||
@@ -730,11 +867,24 @@ export function createLotusScene(canvas, options) {
       Math.abs(diveTarget - diveMix) > 0.003 ||
       Math.abs(settleTarget - settleMix) > 0.003 ||
       Math.abs(tabYawTarget - tabYawMix) > 0.003 ||
-      closeTossAmp > 0.002;
+      closeTossAmp > 0.002 ||
+      haloAnimating ||
+      waveActive;
 
+    const windCursorMoving = bloomTarget === 0 && diveMix < 0.35 && mouseTarget > 0.5 && (now - lastPointerMoveMs) < 240;
+    const windActive = bloomTarget === 0 && diveMix < 0.35 && !isReduced && (windWakeTimer > 0 || windCursorMoving);
     const pointerActive = now - lastPointerMoveMs < 550;
     const settledOpen = settleMix > 0.96 && diveMix > 0.96 && bloomTarget === 1 && !animating;
-    const minGap = animating ? 0 : pointerActive ? 14 : 33;
+    const minGap =
+      cardTransitionActive && !animating
+        ? 33
+        : animating || windActive
+          ? 0
+          : settledOpen
+            ? (pointerActive ? 33 : 40)
+            : pointerActive
+              ? 14
+              : 33;
 
     const gap = now - (lastNow || now - 16);
     if (hasPaintedOnce && !paused && !isReduced && minGap > 0 && gap < minGap) {
@@ -796,23 +946,139 @@ export function createLotusScene(canvas, options) {
       if (isReduced) {
         closeTossAmp = 0;
         closeTossTime = 0;
-      } else if (bloomTarget === 0 && closeTossAmp > 0.002) {
-        closeTossTime += dt;
-        if (closeTossTime >= 4.6) {
-          closeTossAmp = 0;
+        waveActive = false;
+        waveAmp = 0;
+        haloMode = bloomTarget === 1 ? 1 : 0;
+        haloElapsed = haloMode === 1 ? 2.0 : 0;
+        haloTravel = haloMode === 1 ? 1 : 0;
+        haloVignette = haloMode === 1 ? 1 : 0;
+        haloStrength = haloMode === 1 ? 0.85 : 0;
+      } else {
+        if (haloMode === 1) {
+          haloElapsed += dt;
+          const tEnter = Math.min(1, haloElapsed / 1.25);
+          haloTravel = 1 - Math.pow(1 - tEnter, 2.25);
+          const vRaw = Math.min(1, Math.max(0, (haloElapsed - 0.50) / 0.88));
+          haloVignette = vRaw * vRaw * (3 - 2 * vRaw);
+          haloStrength = Math.min(1, haloElapsed / 0.14);
+        } else if (haloMode === 2) {
+          haloElapsed += dt;
+          const tExit = Math.min(1, haloElapsed / 1.05);
+          const eIn = 1 - Math.pow(1 - tExit, 1.9);
+          haloTravel = Math.max(0, 1 - eIn);
+          haloVignette = Math.max(0, 1 - Math.min(1, haloElapsed / 0.42));
+          haloStrength = Math.max(0, 1 - Math.pow(Math.max(0, (tExit - 0.55) / 0.45), 1.4));
+          if (tExit >= 1) {
+            haloMode = 0;
+            haloStrength = 0;
+          }
         }
-      } else if (bloomTarget === 1 && closeTossAmp > 0.0005) {
-        closeTossAmp *= Math.exp(-dt * 4.5);
-        closeTossTime += dt;
-        if (closeTossAmp < 0.001) {
-          closeTossAmp = 0;
-          closeTossTime = 0;
+        if (bloomTarget === 0 && closeTossAmp > 0.002) {
+          closeTossTime += dt;
+          if (closeTossTime >= 4.6) {
+            closeTossAmp = 0;
+          }
+        } else if (bloomTarget === 1 && closeTossAmp > 0.0005) {
+          closeTossAmp *= Math.exp(-dt * 4.5);
+          closeTossTime += dt;
+          if (closeTossAmp < 0.001) {
+            closeTossAmp = 0;
+            closeTossTime = 0;
+          }
+        }
+        if (waveActive) {
+          waveElapsed += dt;
+          const wt = waveElapsed / Math.max(0.05, waveDuration);
+          if (wt >= 1) {
+            waveActive = false;
+            waveAmp = 0;
+          } else {
+            const easeR = 1 - Math.pow(1 - wt, 2.05);
+            waveRadius = waveDirection < 0 ? (1 - easeR) * waveMaxR : easeR * waveMaxR;
+            const envIn = Math.min(1, wt / 0.12);
+            const envOut = Math.pow(1 - wt, 1.35);
+            waveAmp = wavePeakAmp * envIn * envOut;
+          }
         }
       }
 
       ax += (mx - ax) * fastEase;
       ay += (my - ay) * fastEase;
       mouseSmooth += (mouseTarget - mouseSmooth) * fastEase;
+
+      if (isReduced) {
+        windVx = 0;
+        windVy = 0;
+        windSpeedNorm = 0;
+        windHasHead = false;
+        windSegValid = false;
+        windSimActive = windNeedsDrain;
+        windWakeTimer = 0;
+      } else {
+        const windAllowed = bloomTarget === 0 && diveMix < 0.35;
+        if (!windAllowed) {
+          windVx = 0;
+          windVy = 0;
+          windSpeedNorm = 0;
+          windHasHead = false;
+          windSegValid = false;
+          if (windWakeTimer > 0) windWakeTimer = Math.max(0, windWakeTimer - dt * 2.4);
+          windSimActive = windNeedsDrain;
+          if (windWakeTimer <= 0) windNeedsDrain = false;
+        } else {
+          const windAspect = Math.max(0.35, cachedCw / cachedCh);
+          const cursorLive = mouseTarget > 0.5 && (now - lastPointerMoveMs) < 220;
+          windSegValid = false;
+          if (cursorLive) {
+            if (!windHasHead) {
+              windHeadX = mx;
+              windHeadY = my;
+              windPrevHeadX = mx;
+              windPrevHeadY = my;
+              windVx = 0;
+              windVy = 0;
+              windSpeedNorm = 0;
+              windHasHead = true;
+            } else {
+              const followA = 1 - Math.exp(-dt * 24.0);
+              windPrevHeadX = windHeadX;
+              windPrevHeadY = windHeadY;
+              windHeadX += (mx - windHeadX) * followA;
+              windHeadY += (my - windHeadY) * followA;
+              const sdx = (windHeadX - windPrevHeadX) * windAspect;
+              const sdy = windHeadY - windPrevHeadY;
+              const invDt = 1 / Math.max(0.004, dt);
+              const velA = 1 - Math.exp(-dt * 18.0);
+              windVx += (sdx * invDt - windVx) * velA;
+              windVy += (sdy * invDt - windVy) * velA;
+              let speed = Math.hypot(windVx, windVy);
+              if (speed > 11.5) {
+                const cap = 11.5 / speed;
+                windVx *= cap;
+                windVy *= cap;
+                speed = 11.5;
+              }
+              windSpeedNorm = Math.min(2.1, speed / 4.6);
+              windSegValid = windSpeedNorm > 0.015;
+              if (speed > 0.08) {
+                windWakeTimer = 4.2;
+                windNeedsDrain = true;
+              }
+            }
+          } else {
+            windHasHead = false;
+            const damp0 = Math.exp(-dt * 6.0);
+            windVx *= damp0;
+            windVy *= damp0;
+            windSpeedNorm = 0;
+          }
+          if (!windSegValid && windWakeTimer > 0) {
+            windWakeTimer = Math.max(0, windWakeTimer - dt);
+            if (windWakeTimer <= 0) windNeedsDrain = false;
+          }
+          windSimActive = windWakeTimer > 0 || windSegValid;
+        }
+      }
     }
 
     if (!settledOpen && minGap <= 16) {
@@ -826,19 +1092,19 @@ export function createLotusScene(canvas, options) {
     const maxDpr = lowEnd ? 1.75 : 1.25;
     const targetDpr = Math.min(deviceDpr, maxDpr);
     const nativePixels = Math.round(cw * ch * targetDpr * targetDpr);
-    const hi = Math.min(nativePixels, lowEnd ? 1450000 : 2000000);
+    const hi = Math.min(nativePixels, lowEnd ? 1300000 : 1650000);
     const minDprFloor = Math.min(targetDpr, lowEnd ? 1.25 : 1.0);
     const minBudget = Math.min(hi, Math.round(cw * ch * minDprFloor * minDprFloor));
 
     if (animating) {
       budgetAt = now;
     } else if (hasFreshPerfSample && now - budgetAt > 1500) {
-      if (avgGap > 28 && budget > minBudget) {
+      if (avgGap > 22 && budget > minBudget) {
         budget = Math.max(minBudget, Math.round(budget * 0.85));
-        avgGap = 22;
-      } else if (avgGap < 18 && budget < hi) {
+        avgGap = 20;
+      } else if (avgGap < 17 && budget < hi) {
         budget = Math.min(hi, Math.round(budget * 1.12));
-        avgGap = 22;
+        avgGap = 20;
       }
       hasFreshPerfSample = false;
       budgetAt = now;
@@ -894,22 +1160,25 @@ export function createLotusScene(canvas, options) {
         skyCanvas.height = skyHeightPx = sH;
         skyGl.viewport(0, 0, skyWidthPx, skyHeightPx);
       }
-      skyGl.disable(skyGl.DEPTH_TEST);
-      skyGl.disable(skyGl.CULL_FACE);
-      skyGl.disable(skyGl.BLEND);
-      skyGl.useProgram(bgProg);
-      skyGl.activeTexture(skyGl.TEXTURE0);
-      skyGl.bindTexture(skyGl.TEXTURE_2D, starTex);
-      skyGl.bindVertexArray(bgVao);
-      skyGl.uniform1f(bgUniforms.uTime, tClock);
-      skyGl.uniform1f(bgUniforms.uAspect, skyWidthPx / skyHeightPx);
-      skyGl.uniform1f(bgUniforms.uFocal, focal);
-      skyGl.uniformMatrix3fv(bgUniforms.uViewMat, false, viewMat);
-      skyGl.uniform2f(bgUniforms.uAim, ax, ay);
-      skyGl.uniform1f(bgUniforms.uSettle, settleMix);
-      skyGl.uniform1f(bgUniforms.uSkyFade, skyFade);
-      skyGl.drawArrays(skyGl.TRIANGLES, 0, 3);
-      skyGl.bindVertexArray(null);
+      if (!settledOpen) skyOpenSkip = 0;
+      if (skyResized || !settledOpen || (++skyOpenSkip & 1) === 0) {
+        skyGl.disable(skyGl.DEPTH_TEST);
+        skyGl.disable(skyGl.CULL_FACE);
+        skyGl.disable(skyGl.BLEND);
+        skyGl.useProgram(bgProg);
+        skyGl.activeTexture(skyGl.TEXTURE0);
+        skyGl.bindTexture(skyGl.TEXTURE_2D, starTex);
+        skyGl.bindVertexArray(bgVao);
+        skyGl.uniform1f(bgUniforms.uTime, tClock);
+        skyGl.uniform1f(bgUniforms.uAspect, skyWidthPx / skyHeightPx);
+        skyGl.uniform1f(bgUniforms.uFocal, focal);
+        skyGl.uniformMatrix3fv(bgUniforms.uViewMat, false, viewMat);
+        skyGl.uniform2f(bgUniforms.uAim, ax, ay);
+        skyGl.uniform1f(bgUniforms.uSettle, settleMix);
+        skyGl.uniform1f(bgUniforms.uSkyFade, skyFade);
+        skyGl.drawArrays(skyGl.TRIANGLES, 0, 3);
+        skyGl.bindVertexArray(null);
+      }
 
       gl.disable(gl.DEPTH_TEST);
       gl.disable(gl.CULL_FACE);
@@ -959,7 +1228,7 @@ export function createLotusScene(canvas, options) {
     if (
       !hasSortedOnce ||
       wasAnimating !== animating ||
-      (camMoved && (!animating || now - lastSortNow >= 45))
+      (camMoved && (!animating || now - lastSortNow >= 75))
     ) {
       const lotusRadius = 2.1 + 4.5 * Math.max(bloomMix, bloomTarget);
       const maxOverlayDep = Math.min(19.2, sortDist + lotusRadius + 2.2);
@@ -999,14 +1268,67 @@ export function createLotusScene(canvas, options) {
     frame.dCurve = dCurve;
     frame.closeTossTime = closeTossTime;
     frame.closeTossAmp = closeTossAmp;
+    frame.waveRadius = waveRadius;
+    frame.waveAmp = waveAmp;
+    frame.waveWidth = waveWidth;
     frame.glowReady = false;
     frame.pvReady = false;
+
+    if (windSimActive && windSlotCount > 0 && windStateTex && windTf) {
+      const src = windPing;
+      const dst = 1 - windPing;
+      const allowSim = !isReduced && bloomTarget === 0 && diveMix < 0.35;
+      gl.useProgram(windSimProg);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, particleTex);
+      gl.uniform1i(windSimUniforms.uParticleTex, 1);
+      gl.uniform3f(windSimUniforms.uCamPos, camX, camY, camZ);
+      gl.uniformMatrix3fv(windSimUniforms.uViewMat, false, viewMat);
+      gl.uniform4f(windSimUniforms.uLens, focal, aspect, heightPx, maxPointSize);
+      gl.uniform2f(windSimUniforms.uAim, ax, ay);
+      gl.uniform4f(windSimUniforms.uSimTime, tClock, dt, allowSim ? 1 : 0, isReduced ? 1 : 0);
+      gl.uniform4f(windSimUniforms.uCursorSeg, windPrevHeadX, windPrevHeadY, windHeadX, windHeadY);
+      gl.uniform4f(windSimUniforms.uCursorVel, windVx, windVy, windSpeedNorm, windSegValid ? 1 : 0);
+      gl.bindVertexArray(windSimVaos[src]);
+      gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, windTf);
+      gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, windStateBufs[dst]);
+      gl.enable(gl.RASTERIZER_DISCARD);
+      gl.beginTransformFeedback(gl.POINTS);
+      gl.drawArrays(gl.POINTS, 0, windSlotCount);
+      gl.endTransformFeedback();
+      gl.disable(gl.RASTERIZER_DISCARD);
+      gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
+      gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
+      gl.bindVertexArray(null);
+
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, windStateBufs[dst]);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, windStateTex);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, windTexHeight, gl.RGBA, gl.FLOAT, 0);
+      gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
+      windPing = dst;
+      if (isReduced) windNeedsDrain = false;
+    }
 
     const { meadowCount, coreCount } = meadow;
     const useFrontDepth = meadowCount > 0;
 
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+    // 1.5 Below-Flowerbed Luminous Halo / Corner Vignette (renders strictly beneath meadow & lotus)
+    if (haloStrength > 0.002) {
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.useProgram(haloProg);
+      gl.bindVertexArray(haloVao);
+      gl.uniform2f(haloUniforms.uSize, cw, ch);
+      gl.uniform1f(haloUniforms.uTime, tClock);
+      gl.uniform4f(haloUniforms.uHalo, haloTravel, haloVignette, haloStrength, haloMode === 2 ? 1 : 0);
+      gl.uniform2f(haloUniforms.uOrigin, 0.5, 0.44);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindVertexArray(null);
+    }
 
     // 2. Full Meadow Layer (Frustum-Culled Instanced Draw)
     gl.disable(gl.DEPTH_TEST);
@@ -1031,7 +1353,8 @@ export function createLotusScene(canvas, options) {
       1.0,
       0.48,
       0.66,
-      5.2
+      5.2,
+      isReduced ? 0 : 0.20 + 0.32 * bloomMix
     );
     if (closedAmt > 0.004) {
       drawGlowBillboard(
@@ -1178,6 +1501,8 @@ export function createLotusScene(canvas, options) {
     mx = 0;
     my = 0;
     mouseTarget = 0;
+    windHasHead = false;
+    windSegValid = false;
   }
 
   function onVisibilityChange() {
@@ -1258,12 +1583,15 @@ export function createLotusScene(canvas, options) {
     if (!gl.isContextLost()) {
       for (const b of [
         glowQuadBuf,
+        haloQuadBuf,
         quadCornerBuf,
         coreIdBuf,
         meadowIdBufs[0],
         meadowIdBufs[1],
         overlayIdBufs[0],
         overlayIdBufs[1],
+        windStateBufs[0],
+        windStateBufs[1],
         sakuraMesh?.buffer,
         sakuraMesh?.indexBuffer,
         stamenMesh?.buffer,
@@ -1271,11 +1599,13 @@ export function createLotusScene(canvas, options) {
       ]) {
         if (b) gl.deleteBuffer(b);
       }
-      for (const tex of [atlasTex, particleTex]) {
+      for (const tex of [atlasTex, particleTex, windStateTex]) {
         if (tex) gl.deleteTexture(tex);
       }
+      if (windTf) gl.deleteTransformFeedback(windTf);
       for (const vao of [
         glowVao,
+        haloVao,
         coreVao,
         sakuraVao,
         stamenVao,
@@ -1283,10 +1613,12 @@ export function createLotusScene(canvas, options) {
         meadowVaos[1],
         overlayVaos[0],
         overlayVaos[1],
+        windSimVaos[0],
+        windSimVaos[1],
       ]) {
         if (vao) gl.deleteVertexArray(vao);
       }
-      for (const prog of [sakuraMeshProg, stamenProg, glowProg, pvProg]) {
+      for (const prog of [sakuraMeshProg, stamenProg, glowProg, pvProg, windSimProg, haloProg]) {
         if (prog) gl.deleteProgram(prog);
       }
     }
@@ -1298,6 +1630,20 @@ export function createLotusScene(canvas, options) {
     }
   }
 
+  function triggerRipple({ maxR = 34, duration = 0.9, amp = 0.45, width = 4.0, direction = "outward" } = {}) {
+    if (disposed || paused || reducedMotionMQ.matches) return;
+    waveActive = true;
+    waveElapsed = 0;
+    waveDuration = duration;
+    waveMaxR = maxR;
+    wavePeakAmp = amp;
+    waveWidth = width;
+    waveDirection = direction === "inward" ? -1 : 1;
+    waveRadius = waveDirection < 0 ? maxR : 0;
+    waveAmp = 0;
+    wake();
+  }
+
   return {
     setBloom(open) {
       smoothDt = Math.min(smoothDt, 1 / 60);
@@ -1307,6 +1653,12 @@ export function createLotusScene(canvas, options) {
       fallElapsed = 0;
       exitElapsed = 0;
       if (open) {
+        triggerRipple({ maxR: 40, duration: 1.35, amp: 1.0, width: 3.8, direction: "outward" });
+        haloMode = 1;
+        haloElapsed = 0;
+        haloTravel = 0;
+        haloVignette = 0;
+        haloStrength = 0.02;
         bloomTarget = 1;
         diveTarget = 1;
         flyTarget = 0.76;
@@ -1320,6 +1672,14 @@ export function createLotusScene(canvas, options) {
           }
         }, 2300);
       } else {
+        triggerRipple({ maxR: 28, duration: 1.15, amp: 0.58, width: 3.6, direction: "inward" });
+        if (haloStrength > 0.02) {
+          haloMode = 2;
+          haloElapsed = 0;
+        } else {
+          haloMode = 0;
+          haloStrength = 0;
+        }
         const sClamp = Math.max(0, Math.min(1, (settleMix - 0.65) / 0.30));
         const tossStart = sClamp * sClamp * (3 - 2 * sClamp);
         if (tossStart > 0.01) {
@@ -1340,6 +1700,10 @@ export function createLotusScene(canvas, options) {
       tabYawTarget = (Number.isFinite(idx) ? idx : 0) * 0.22;
       wake();
     },
+    setCardTransitionActive(active) {
+      cardTransitionActive = Boolean(active);
+    },
+    triggerRipple,
     setPaused(nextPaused) {
       paused = !!nextPaused;
       if (paused) suspendScene();

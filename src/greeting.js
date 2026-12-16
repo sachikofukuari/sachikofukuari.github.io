@@ -1,5 +1,5 @@
 /**
- * Interactive "Hello, im Ari" center-outward write-on sweep, localized cursor glow (`--cg`),
+ * Interactive "Hello, im Ari" write-on sweep, localized cursor glow (`--cg`),
  * and spring-damped per-character float physics.
  */
 export function createGreetingController({
@@ -14,20 +14,23 @@ export function createGreetingController({
   const activeWriteAnims = [];
   let cueTimer = 0;
   let writeDoneTimer = 0;
+  let preMeasureRaf = 0;
   let charsMeasured = false;
   const writeState = {
     startedOnce: false,
   };
   const hoverState = {
     active: false,
+    atRest: true,
+    isInteractingClass: false,
     px: 0,
     py: 0,
     curGx: 0,
     curGy: 0,
     curRx: 0,
     curRy: 0,
-    viewW: window.innerWidth,
-    viewH: window.innerHeight,
+    viewW: Math.max(1, window.innerWidth),
+    viewH: Math.max(1, window.innerHeight),
     rafId: 0,
     lastTs: 0,
   };
@@ -47,11 +50,16 @@ export function createGreetingController({
 
   function buildChars(lines) {
     if (!introGreeting) return;
+    if (preMeasureRaf) {
+      cancelAnimationFrame(preMeasureRaf);
+      preMeasureRaf = 0;
+    }
     introGreeting.setAttribute("aria-label", lines.join(" "));
     introGreeting.textContent = "";
     greetingChars.length = 0;
     charsMeasured = false;
 
+    const frag = document.createDocumentFragment();
     for (const lineStr of lines) {
       const lineEl = document.createElement("span");
       lineEl.className = "greeting-line";
@@ -79,11 +87,15 @@ export function createGreetingController({
             curS: 1,
             curR: 0,
             curG: 0,
+            appliedG: 0,
+            isLit: false,
+            atRest: true,
           });
         }
       }
-      introGreeting.appendChild(lineEl);
+      frag.appendChild(lineEl);
     }
+    introGreeting.appendChild(frag);
   }
 
   function revealCue() {
@@ -92,6 +104,16 @@ export function createGreetingController({
 
   function hideCue() {
     introCue?.classList.remove("is-cue-ready");
+  }
+
+  function schedulePreMeasure() {
+    if (preMeasureRaf || charsMeasured || document.hidden || isPageInactive() || !isIntroStage()) return;
+    preMeasureRaf = requestAnimationFrame(() => {
+      preMeasureRaf = 0;
+      if (!charsMeasured && !document.hidden && !isPageInactive() && isIntroStage()) {
+        measureChars();
+      }
+    });
   }
 
   function clearWriteMasks(shouldRevealCue = true) {
@@ -117,12 +139,12 @@ export function createGreetingController({
   function measureChars() {
     hoverState.viewW = Math.max(1, window.innerWidth);
     hoverState.viewH = Math.max(1, window.innerHeight);
-    if (!introGreeting) return;
+    if (!introGreeting || greetingChars.length === 0) return;
     for (let i = 0; i < greetingChars.length; i++) {
       const item = greetingChars[i];
       const rect = item.el.getBoundingClientRect();
-      item.cx = rect.left + rect.width * 0.5 - hoverState.curGx;
-      item.cy = rect.top + rect.height * 0.5 - hoverState.curGy;
+      item.cx = rect.left + rect.width * 0.5 - hoverState.curGx - item.curX;
+      item.cy = rect.top + rect.height * 0.5 - hoverState.curGy - item.curY;
     }
     charsMeasured = true;
   }
@@ -136,6 +158,7 @@ export function createGreetingController({
     if (isPaused() || reducedMotionMQ.matches || document.hidden || isPageInactive() || !isIntroStage()) {
       introGreeting.classList.add("is-ready");
       revealCue();
+      schedulePreMeasure();
       return;
     }
 
@@ -170,17 +193,43 @@ export function createGreetingController({
     writeDoneTimer = setTimeout(() => {
       writeDoneTimer = 0;
       clearWriteMasks(true);
-    }, baseDelay + 920);
+      schedulePreMeasure();
+    }, baseDelay + 950);
+  }
+
+  function setInteractingClass(flag) {
+    if (!introGreeting || hoverState.isInteractingClass === flag) return;
+    hoverState.isInteractingClass = flag;
+    introGreeting.classList.toggle("is-interacting", flag);
+  }
+
+  function clearCharInlineStyles(item) {
+    if (!item.atRest) {
+      item.atRest = true;
+      item.el.style.transform = "";
+    }
+    if (item.appliedG !== 0) {
+      item.appliedG = 0;
+      item.el.style.removeProperty("--cg");
+    }
+    if (item.isLit) {
+      item.isLit = false;
+      item.el.classList.remove("is-lit");
+    }
   }
 
   function stepHoverFrame(now) {
     hoverState.rafId = 0;
     if (!introGreeting) return;
+    if (document.hidden || isPageInactive() || !isIntroStage()) {
+      resetImmediate();
+      return;
+    }
 
     const dt = hoverState.lastTs ? Math.min(0.05, Math.max(0.001, (now - hoverState.lastTs) * 0.001)) : 0.016;
     hoverState.lastTs = now;
     const ease = 1 - Math.exp(-dt * 12);
-    const interactive = hoverState.active && isIntroStage() && !isPaused() && !reducedMotionMQ.matches;
+    const interactive = hoverState.active && !isPaused() && !reducedMotionMQ.matches;
 
     let tgtGx = 0;
     let tgtGy = 0;
@@ -188,8 +237,10 @@ export function createGreetingController({
     let tgtRy = 0;
 
     if (interactive) {
-      const normX = Math.max(-1, Math.min(1, (hoverState.px - hoverState.viewW * 0.5) / Math.max(1, hoverState.viewW * 0.5)));
-      const normY = Math.max(-1, Math.min(1, (hoverState.py - hoverState.viewH * 0.5) / Math.max(1, hoverState.viewH * 0.5)));
+      const halfW = Math.max(1, hoverState.viewW * 0.5);
+      const halfH = Math.max(1, hoverState.viewH * 0.5);
+      const normX = Math.max(-1, Math.min(1, (hoverState.px - halfW) / halfW));
+      const normY = Math.max(-1, Math.min(1, (hoverState.py - halfH) / halfH));
       tgtGx = normX * 14;
       tgtGy = normY * 8;
       tgtRx = -normY * 7;
@@ -208,12 +259,30 @@ export function createGreetingController({
       Math.abs(tgtRy - hoverState.curRy)
     );
 
-    introGreeting.style.setProperty("--gx", `${hoverState.curGx.toFixed(2)}px`);
-    introGreeting.style.setProperty("--gy", `${hoverState.curGy.toFixed(2)}px`);
-    introGreeting.style.setProperty("--rx", `${hoverState.curRx.toFixed(2)}deg`);
-    introGreeting.style.setProperty("--ry", `${hoverState.curRy.toFixed(2)}deg`);
+    const groupIdle =
+      !interactive &&
+      Math.abs(hoverState.curGx) < 0.015 &&
+      Math.abs(hoverState.curGy) < 0.015 &&
+      Math.abs(hoverState.curRx) < 0.015 &&
+      Math.abs(hoverState.curRy) < 0.015;
+
+    if (groupIdle) {
+      hoverState.curGx = 0;
+      hoverState.curGy = 0;
+      hoverState.curRx = 0;
+      hoverState.curRy = 0;
+      introGreeting.style.transform = "";
+    } else {
+      introGreeting.style.transform = `translate3d(${hoverState.curGx.toFixed(2)}px, ${hoverState.curGy.toFixed(2)}px, 0) rotateX(${hoverState.curRx.toFixed(2)}deg) rotateY(${hoverState.curRy.toFixed(2)}deg)`;
+    }
 
     const radius = 175;
+    const radiusSq = radius * radius;
+    const px = hoverState.px;
+    const py = hoverState.py;
+    const gx = hoverState.curGx;
+    const gy = hoverState.curGy;
+
     for (let i = 0; i < greetingChars.length; i++) {
       const item = greetingChars[i];
       let tgtCx = 0;
@@ -223,10 +292,11 @@ export function createGreetingController({
       let tgtCg = 0;
 
       if (interactive) {
-        const dx = item.cx + hoverState.curGx - hoverState.px;
-        const dy = item.cy + hoverState.curGy - hoverState.py;
-        const dist = Math.hypot(dx, dy);
-        if (dist < radius) {
+        const dx = item.cx + gx - px;
+        const dy = item.cy + gy - py;
+        const distSq = dx * dx + dy * dy;
+        if (distSq < radiusSq) {
+          const dist = Math.sqrt(distSq);
           const prox = Math.pow(1 - dist / radius, 1.55);
           tgtCx = dist > 1 ? (dx / dist) * prox * 6 : 0;
           tgtCy = -prox * 11;
@@ -236,40 +306,76 @@ export function createGreetingController({
         }
       }
 
+      // Skip all math & DOM mutations on characters already resting outside interaction radius
+      if (item.atRest && !item.isLit && tgtCg === 0) {
+        continue;
+      }
+
       item.curX += (tgtCx - item.curX) * ease;
       item.curY += (tgtCy - item.curY) * ease;
       item.curS += (tgtCs - item.curS) * ease;
       item.curR += (tgtCr - item.curR) * ease;
       item.curG += (tgtCg - item.curG) * ease;
 
-      maxDelta = Math.max(
-        maxDelta,
+      const charDelta = Math.max(
         Math.abs(tgtCx - item.curX),
         Math.abs(tgtCy - item.curY),
         Math.abs(tgtCs - item.curS) * 40,
         Math.abs(tgtCr - item.curR),
         Math.abs(tgtCg - item.curG) * 30
       );
+      if (charDelta > maxDelta) maxDelta = charDelta;
 
-      item.el.style.setProperty("--cx", `${item.curX.toFixed(2)}px`);
-      item.el.style.setProperty("--cy", `${item.curY.toFixed(2)}px`);
-      item.el.style.setProperty("--cs", item.curS.toFixed(3));
-      item.el.style.setProperty("--cr", `${item.curR.toFixed(2)}deg`);
-      item.el.style.setProperty("--cg", item.curG.toFixed(3));
-      item.el.classList.toggle("is-lit", item.curG > 0.008);
+      const settledToRest =
+        tgtCg === 0 &&
+        Math.abs(item.curX) < 0.02 &&
+        Math.abs(item.curY) < 0.02 &&
+        Math.abs(1 - item.curS) < 0.0008 &&
+        Math.abs(item.curR) < 0.02 &&
+        item.curG < 0.006;
+
+      if (settledToRest) {
+        item.curX = 0;
+        item.curY = 0;
+        item.curS = 1;
+        item.curR = 0;
+        item.curG = 0;
+        clearCharInlineStyles(item);
+        continue;
+      }
+
+      item.atRest = false;
+      item.el.style.transform = `translate3d(${item.curX.toFixed(2)}px, ${item.curY.toFixed(2)}px, 0) scale(${item.curS.toFixed(3)}) rotate(${item.curR.toFixed(2)}deg)`;
+
+      const nextLit = item.curG > 0.008;
+      if (nextLit !== item.isLit) {
+        item.isLit = nextLit;
+        item.el.classList.toggle("is-lit", nextLit);
+      }
+      if (nextLit) {
+        if (Math.abs(item.curG - item.appliedG) >= 0.012 || Math.abs(tgtCg - item.curG) < 0.012) {
+          item.appliedG = item.curG;
+          item.el.style.setProperty("--cg", item.curG.toFixed(3));
+        }
+      } else if (item.appliedG !== 0) {
+        item.appliedG = 0;
+        item.el.style.removeProperty("--cg");
+      }
     }
 
     if (maxDelta > 0.015) {
-      introGreeting.classList.add("is-interacting");
+      hoverState.atRest = false;
+      setInteractingClass(true);
       hoverState.rafId = requestAnimationFrame(stepHoverFrame);
     } else {
-      introGreeting.classList.remove("is-interacting");
+      hoverState.atRest = !interactive && groupIdle;
+      setInteractingClass(false);
       hoverState.lastTs = 0;
     }
   }
 
   function wakeHoverFrame() {
-    if (!hoverState.rafId && !document.hidden && !isPageInactive()) {
+    if (!hoverState.rafId && !document.hidden && !isPageInactive() && isIntroStage()) {
       hoverState.rafId = requestAnimationFrame(stepHoverFrame);
     }
   }
@@ -281,16 +387,14 @@ export function createGreetingController({
     }
     hoverState.lastTs = 0;
     hoverState.active = false;
+    hoverState.atRest = true;
     hoverState.curGx = 0;
     hoverState.curGy = 0;
     hoverState.curRx = 0;
     hoverState.curRy = 0;
     if (!introGreeting) return;
-    introGreeting.classList.remove("is-interacting");
-    introGreeting.style.setProperty("--gx", "0px");
-    introGreeting.style.setProperty("--gy", "0px");
-    introGreeting.style.setProperty("--rx", "0deg");
-    introGreeting.style.setProperty("--ry", "0deg");
+    setInteractingClass(false);
+    introGreeting.style.transform = "";
     for (let i = 0; i < greetingChars.length; i++) {
       const item = greetingChars[i];
       item.curX = 0;
@@ -298,18 +402,14 @@ export function createGreetingController({
       item.curS = 1;
       item.curR = 0;
       item.curG = 0;
-      item.el.style.setProperty("--cx", "0px");
-      item.el.style.setProperty("--cy", "0px");
-      item.el.style.setProperty("--cs", "1");
-      item.el.style.setProperty("--cr", "0deg");
-      item.el.style.setProperty("--cg", "0");
-      item.el.classList.remove("is-lit");
+      clearCharInlineStyles(item);
     }
   }
 
   function resetMotion() {
     hoverState.active = false;
-    if (document.hidden || isPageInactive()) {
+    if (hoverState.atRest) return;
+    if (document.hidden || isPageInactive() || !isIntroStage() || isPaused() || reducedMotionMQ.matches) {
       resetImmediate();
     } else {
       wakeHoverFrame();
@@ -322,7 +422,12 @@ export function createGreetingController({
     buildChars(lines);
     const sampleText = lines.join(" ");
 
+    let fallbackTimerId = 0;
     const runInitialWrite = () => {
+      if (fallbackTimerId) {
+        clearTimeout(fallbackTimerId);
+        fallbackTimerId = 0;
+      }
       if (writeState.startedOnce) return;
       writeState.startedOnce = true;
       playWriteAnimation();
@@ -333,10 +438,14 @@ export function createGreetingController({
         document.fonts.load('700 48px "1FTV VIP Alpha Brights"', sampleText),
         document.fonts.ready,
       ]).catch(() => {});
-      const fallbackTimer = new Promise((resolve) => setTimeout(resolve, 2500));
+      const fallbackTimer = new Promise((resolve) => {
+        fallbackTimerId = setTimeout(resolve, 2500);
+      });
       Promise.race([fontReady, fallbackTimer]).then(runInitialWrite);
     } else if (document.fonts?.ready) {
-      const fallbackTimer = new Promise((resolve) => setTimeout(resolve, 2500));
+      const fallbackTimer = new Promise((resolve) => {
+        fallbackTimerId = setTimeout(resolve, 2500);
+      });
       Promise.race([document.fonts.ready, fallbackTimer]).then(runInitialWrite);
     } else {
       runInitialWrite();
@@ -345,8 +454,12 @@ export function createGreetingController({
     window.addEventListener(
       "resize",
       () => {
-        clearWriteMasks();
+        hoverState.viewW = Math.max(1, window.innerWidth);
+        hoverState.viewH = Math.max(1, window.innerHeight);
         charsMeasured = false;
+        if (!isIntroStage()) {
+          clearWriteMasks();
+        }
       },
       { passive: true }
     );
@@ -360,11 +473,13 @@ export function createGreetingController({
         hoverState.px = e.clientX;
         hoverState.py = e.clientY;
         hoverState.active = true;
+        hoverState.atRest = false;
         wakeHoverFrame();
       },
       { passive: true }
     );
     document.documentElement.addEventListener("pointerleave", resetMotion, { passive: true });
+    window.addEventListener("blur", resetMotion, { passive: true });
     reducedMotionMQ.addEventListener("change", resetMotion);
   }
 
@@ -379,4 +494,3 @@ export function createGreetingController({
     initInitialMaskAndEvents,
   };
 }
-

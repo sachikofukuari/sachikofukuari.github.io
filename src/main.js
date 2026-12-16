@@ -3,24 +3,7 @@ import "../data.js";
 import { createLotusScene } from "./lotus-scene.js";
 import { createPetalCursor } from "./petal-cursor.js";
 import { createGreetingController } from "./greeting.js";
-import { createMusicController } from "./music.js";
-import { createVitalsController } from "./vitals.js";
-import { createDialogController } from "./dialog.js";
-import {
-  getToolsGroupItems,
-  getWorksList,
-  renderContactView,
-  renderHomeView,
-  renderToolsView,
-  renderWorksView,
-} from "./views.js";
-import {
-  FLAG_EN_SVG,
-  FLAG_VN_SVG,
-  attachImageFallbacks,
-  getGearIllustrationSvg,
-  getToolMonogramHtml,
-} from "./icons.js";
+import { FLAG_EN_SVG, FLAG_VN_SVG } from "./flags.js";
 import {
   buildDiscordCdnUrl,
   createLocaleHelpers,
@@ -34,6 +17,17 @@ const DATA = window.PORTFOLIO_DATA || {};
 
 const htmlEl = document.documentElement;
 const bodyEl = document.body;
+
+// CSP-safe non-blocking Google Fonts activation (avoids inline onload handlers)
+const gfontLink = document.getElementById("gfonts-css");
+if (gfontLink && gfontLink.media !== "all") {
+  const promoteFonts = () => {
+    if (gfontLink.media !== "all") gfontLink.media = "all";
+  };
+  gfontLink.addEventListener("load", promoteFonts, { once: true });
+  if (gfontLink.sheet) promoteFonts();
+  setTimeout(promoteFonts, 1200);
+}
 
 const introStage = document.getElementById("intro-stage");
 const introTrigger = document.getElementById("intro-bloom-trigger");
@@ -93,6 +87,71 @@ function resolveAvatarSrc() {
   return liveDiscordAvatarUrl || profileCfg.avatarFallback || null;
 }
 
+let innerInst = null;
+let innerPromise = null;
+let waveFxInst = null;
+let waveFxPromise = null;
+let prewarmStarted = false;
+
+function loadWaveFx() {
+  if (waveFxInst) return Promise.resolve(waveFxInst);
+  if (!waveFxPromise) {
+    waveFxPromise = import("./wave-fx.js").then(({ createWaveFx }) => {
+      const inst = createWaveFx(document.getElementById("wave-fx-canvas"), {
+        paused: motionPaused,
+      });
+      inst.setPaused(motionPaused);
+      waveFxInst = inst;
+      return inst;
+    });
+  }
+  return waveFxPromise;
+}
+
+function loadInnerRuntime() {
+  if (innerInst) return Promise.resolve(innerInst);
+  if (!innerPromise) {
+    innerPromise = import("./inner-bundle.js").then((mod) => {
+      const uiFx = mod.createUiFx({
+        bottomNav,
+        liquidPill: document.getElementById("nav-liquid-pill"),
+        scrollContainer: portfolioScroll,
+        reducedMotionMQ,
+        isPaused: () => motionPaused,
+      });
+      const musicCtrl = mod.createMusicController({
+        data: DATA,
+        loc,
+        uiStr,
+        isOpenStage: () => stage === "open",
+        isOpenHome: () => stage === "open" && activeTab === "home",
+        isPageInactive: () => bodyEl.dataset.pageInactive === "true",
+      });
+      const vitalsCtrl = mod.createVitalsController({
+        data: DATA,
+        loc,
+        isOpenHome: () => stage === "open" && activeTab === "home",
+        isPageInactive: () => bodyEl.dataset.pageInactive === "true",
+        resolveWorkerWs,
+        resolveWorkerHttp,
+      });
+      const dialogCtrl = mod.createDialogController({
+        itemDialog,
+        dialogEyebrow,
+        dialogBody,
+        dialogClose,
+        uiStr,
+        onNavigate: (tab) => navigateTo(tab),
+      });
+
+      innerInst = { ...mod, uiFx, musicCtrl, vitalsCtrl, dialogCtrl };
+      musicCtrl.syncMiniPlayerDom();
+      return innerInst;
+    });
+  }
+  return innerPromise;
+}
+
 function applyLiveAvatarToDom(url) {
   const validated = safeUrl(url);
   if (!validated || validated === "#" || validated === liveDiscordAvatarUrl) return;
@@ -105,8 +164,8 @@ function applyLiveAvatarToDom(url) {
       }
     } else {
       const alt = DATA.profile?.name || "Profile avatar";
-      slot.innerHTML = `<img src="${esc(validated)}" alt="${esc(alt)}" data-fallback="true" data-kind="avatar" data-live-avatar="true">`;
-      attachImageFallbacks(slot);
+      slot.innerHTML = `<img src="${esc(validated)}" alt="${esc(alt)}" crossorigin="anonymous" data-fallback="true" data-kind="avatar" data-live-avatar="true">`;
+      innerInst?.attachImageFallbacks(slot);
     }
   });
 }
@@ -118,7 +177,9 @@ async function syncDiscordAvatar(force = false) {
   if (!force && now - lastAvatarFetchMs < 60000) return;
   lastAvatarFetchMs = now;
 
-  const workerAvatarEndpoint = resolveWorkerHttp(`/discord-avatar/${rawId}`);
+  // Only probe `/discord-avatar/:id` on the Worker when explicitly opted in (prevents spurious 404s)
+  const workerAvatarEndpoint =
+    DATA.backend?.avatarProxy === true ? resolveWorkerHttp(`/discord-avatar/${rawId}`) : null;
   if (workerAvatarEndpoint) {
     try {
       const res = await fetch(workerAvatarEndpoint, { cache: "no-store" });
@@ -163,6 +224,7 @@ const lotusScene = createLotusScene(document.getElementById("lotus-canvas"), {
 
 const petalCursor = createPetalCursor(document.getElementById("petal-cursor-canvas"), {
   paused: motionPaused,
+  isOuterStage: () => stage === "intro",
 });
 
 const greetingCtrl = createGreetingController({
@@ -174,47 +236,40 @@ const greetingCtrl = createGreetingController({
   isPageInactive: () => bodyEl.dataset.pageInactive === "true",
 });
 
-const musicCtrl = createMusicController({
-  data: DATA,
-  loc,
-  uiStr,
-  isOpenStage: () => stage === "open",
-  isOpenHome: () => stage === "open" && activeTab === "home",
-  isPageInactive: () => bodyEl.dataset.pageInactive === "true",
-});
+function warmDeferredAssets() {
+  if (prewarmStarted) return;
+  prewarmStarted = true;
 
-const vitalsCtrl = createVitalsController({
-  data: DATA,
-  loc,
-  isOpenHome: () => stage === "open" && activeTab === "home",
-  isPageInactive: () => bodyEl.dataset.pageInactive === "true",
-  resolveWorkerWs,
-});
+  loadWaveFx()
+    .then((fx) => fx.warm())
+    .catch(() => {});
+  loadInnerRuntime()
+    .then((inner) => inner.warmSnapshotAssets?.())
+    .catch(() => {});
+  syncDiscordAvatar(true);
 
-const dialogCtrl = createDialogController({
-  itemDialog,
-  dialogEyebrow,
-  dialogBody,
-  dialogClose,
-  uiStr,
-  onNavigate: (tab) => navigateTo(tab),
-});
-
-syncDiscordAvatar(true);
-
-// Pre-decode preferred banner asset on idle so opening the portfolio card never stutters on decode
-const bannerPreloadUrl = profileCfg.bannerWebp || profileCfg.banner;
-if (bannerPreloadUrl) {
-  const warmBanner = () => {
+  const bannerPreloadUrl = profileCfg.bannerWebp || profileCfg.banner;
+  if (bannerPreloadUrl) {
     const img = new Image();
     img.src = bannerPreloadUrl;
     img.decode?.().catch(() => {});
-  };
-  if ("requestIdleCallback" in window) {
-    requestIdleCallback(warmBanner, { timeout: 1200 });
-  } else {
-    setTimeout(warmBanner, 750);
   }
+}
+
+function schedulePrewarm() {
+  if (initialHashTab) {
+    loadWaveFx().then((fx) => fx.warm()).catch(() => {});
+    loadInnerRuntime().catch(() => {});
+  }
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      if ("requestIdleCallback" in window) {
+        requestIdleCallback(warmDeferredAssets, { timeout: 1400 });
+      } else {
+        setTimeout(warmDeferredAssets, 700);
+      }
+    });
+  });
 }
 
 const isTouchDevice = detectTouchDevice();
@@ -227,8 +282,8 @@ function setPageInactive(inactive) {
   } else if (!document.hidden) {
     delete bodyEl.dataset.pageInactive;
   }
-  vitalsCtrl.syncLifecycle();
-  musicCtrl.syncPolling();
+  innerInst?.vitalsCtrl.syncLifecycle();
+  innerInst?.musicCtrl.syncPolling();
 }
 
 document.addEventListener("visibilitychange", () => {
@@ -251,6 +306,52 @@ greetingCtrl.initInitialMaskAndEvents(DATA.intro, loc, () => {
   }
 });
 
+let bloomCardTimer = 0;
+let bloomCleanupTimer = 0;
+
+function clearBloomEntering() {
+  clearTimeout(bloomCleanupTimer);
+  bloomCleanupTimer = 0;
+  portfolioMain?.querySelector(".portfolio-view-inner.is-bloom-entering")?.classList.remove("is-bloom-entering");
+}
+
+const NAV_REJECT_MS = 850;
+let navRejectUntil = 0;
+let navUnlockTimer = 0;
+
+function isNavLocked() {
+  if (reducedMotionMQ.matches || motionPaused) return false;
+  return performance.now() < navRejectUntil;
+}
+
+function clearNavLock() {
+  clearTimeout(navUnlockTimer);
+  navUnlockTimer = 0;
+  navRejectUntil = 0;
+  if (bottomNav) {
+    bottomNav.classList.remove("is-nav-locked");
+    bottomNav.removeAttribute("aria-busy");
+  }
+  portfolioMain?.querySelector(".filter-pills")?.classList.remove("is-nav-locked");
+}
+
+function lockNavSwitching(durationMs = NAV_REJECT_MS) {
+  if (reducedMotionMQ.matches || motionPaused) {
+    clearNavLock();
+    return;
+  }
+  const waitMs = Math.max(80, durationMs);
+  navRejectUntil = Math.max(navRejectUntil, performance.now() + waitMs);
+  if (bottomNav) {
+    bottomNav.classList.add("is-nav-locked");
+    bottomNav.setAttribute("aria-busy", "true");
+  }
+  portfolioMain?.querySelector(".filter-pills")?.classList.add("is-nav-locked");
+  clearTimeout(navUnlockTimer);
+  const remaining = Math.max(0, navRejectUntil - performance.now());
+  navUnlockTimer = setTimeout(clearNavLock, remaining);
+}
+
 function syncMotionUi() {
   htmlEl.dataset.motion = motionPaused ? "paused" : "running";
   if (btnMotionToggle) {
@@ -260,10 +361,29 @@ function syncMotionUi() {
   }
   lotusScene?.setPaused(motionPaused);
   petalCursor?.setPaused(motionPaused);
-  if (motionPaused) greetingCtrl.resetMotion();
+  waveFxInst?.setPaused(motionPaused);
+  if (motionPaused) {
+    clearTimeout(bloomCardTimer);
+    bloomCardTimer = 0;
+    clearBloomEntering();
+    clearNavLock();
+    cardWarpCtrl?.cleanup();
+    greetingCtrl.resetMotion();
+    innerInst?.uiFx.clearInteractiveHighlights();
+  }
 }
 
-function applyLanguageUi(rerenderOpen = false) {
+reducedMotionMQ.addEventListener("change", () => {
+  if (reducedMotionMQ.matches) {
+    clearTimeout(bloomCardTimer);
+    bloomCardTimer = 0;
+    clearBloomEntering();
+    clearNavLock();
+    cardWarpCtrl?.cleanup();
+  }
+});
+
+function applyLanguageUi(rerenderOpen = false, { skipOpenRerender = false } = {}) {
   htmlEl.lang = currentLang;
   try {
     localStorage.setItem("portfolio-lang", currentLang);
@@ -314,17 +434,768 @@ function applyLanguageUi(rerenderOpen = false) {
   }
 
   syncMotionUi();
-  musicCtrl.syncMiniPlayerDom();
-  if (rerenderOpen && stage === "open") {
-    renderActiveView();
+  innerInst?.musicCtrl.syncMiniPlayerDom();
+  if (rerenderOpen && stage === "open" && !skipOpenRerender) {
+    renderActiveView({ immediateFilterPill: true });
+    requestAnimationFrame(() => innerInst?.uiFx.syncNavPill(false));
   } else {
-    vitalsCtrl.updateDom();
+    innerInst?.vitalsCtrl.updateDom();
+    requestAnimationFrame(() => innerInst?.uiFx.syncNavPill(stage !== "open"));
   }
 }
 
-btnLangToggle?.addEventListener("click", () => {
+function stripDuplicateIds(root) {
+  if (!root) return;
+  if (root.hasAttribute?.("id")) root.removeAttribute("id");
+  root.querySelectorAll?.("[id]").forEach((el) => el.removeAttribute("id"));
+}
+
+function measureRestingBox(el) {
+  if (!el || !el.isConnected) return null;
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 8 || rect.height <= 8) return null;
+  let { left, top, width, height } = rect;
+  const style = getComputedStyle(el);
+  if (!el.classList.contains("sakura-deco") && style.transform && style.transform !== "none") {
+    const m = new DOMMatrix(style.transform);
+    if (Math.abs(m.a) > 0.01 && Math.abs(m.d) > 0.01) {
+      const cx = left + width * 0.5 - m.e;
+      const cy = top + height * 0.5 - m.f;
+      width /= m.a;
+      height /= m.d;
+      left = cx - width * 0.5;
+      top = cy - height * 0.5;
+    }
+  }
+  const radRaw = parseFloat(style.borderTopLeftRadius);
+  const radius = Number.isFinite(radRaw) && radRaw > 0 ? radRaw : 18;
+  return { left, top, width, height, radius };
+}
+
+function getActiveCardElements(scope = portfolioMain, tab = activeTab) {
+  if (!scope) return [];
+  if (tab === "home") return Array.from(scope.querySelectorAll(".hero-card, .widget-card"));
+  if (tab === "contact") return Array.from(scope.querySelectorAll(".glass-panel, .link-row-card"));
+  return Array.from(scope.querySelectorAll(".use-card, .work-card"));
+}
+
+function getDomWarpTargets(scope, { tab = activeTab, gridOnly = false } = {}) {
+  if (!scope) return [];
+  if (gridOnly) return Array.from(scope.querySelectorAll(".use-card, .work-card"));
+  if (tab === "home") return Array.from(scope.querySelectorAll(".hero-card, .sakura-deco, .widget-card"));
+  if (tab === "contact") return Array.from(scope.querySelectorAll(".section-head-centered, .glass-panel, .link-row-card"));
+  return Array.from(scope.querySelectorAll(".section-head-centered, .filter-pills, .use-card, .work-card"));
+}
+
+function getSdfWarpTargets(scope, { tab = activeTab, gridOnly = false } = {}) {
+  if (!scope) return [];
+  if (gridOnly) return Array.from(scope.querySelectorAll(".use-card, .work-card"));
+  if (tab === "home") return Array.from(scope.querySelectorAll(".hero-card, .widget-card"));
+  if (tab === "contact") return Array.from(scope.querySelectorAll(".section-head-centered, .glass-panel, .link-row-card"));
+  return Array.from(scope.querySelectorAll(".section-head-centered, .filter-pills, .use-card, .work-card"));
+}
+
+function measureWarpRadius(el, box) {
+  if (!box) return 18;
+  if (el?.classList?.contains("section-head-centered") || el?.classList?.contains("filter-pills")) {
+    return 0;
+  }
+  return box.radius ?? 18;
+}
+
+function resetTargetWarpStyles(el, opacityOnly = false) {
+  if (!el || !el.style) return;
+  el.style.visibility = "";
+  el.style.opacity = "";
+  el.style.clipPath = "";
+  el.style.maskImage = "";
+  el.style.webkitMaskImage = "";
+  el.style.maskClip = "";
+  el.style.webkitMaskClip = "";
+  el.style.maskOrigin = "";
+  el.style.webkitMaskOrigin = "";
+  el.style.maskPosition = "";
+  el.style.webkitMaskPosition = "";
+  el.style.maskSize = "";
+  el.style.webkitMaskSize = "";
+  el.style.maskRepeat = "";
+  el.style.webkitMaskRepeat = "";
+  if (!opacityOnly) el.style.transform = "";
+  el.style.pointerEvents = "";
+  el.classList.remove("is-warping-card");
+}
+
+function getUnionBounds(boxes) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const b of boxes) {
+    if (!b || b.width <= 8 || b.height <= 8) continue;
+    minX = Math.min(minX, b.left);
+    minY = Math.min(minY, b.top);
+    maxX = Math.max(maxX, b.left + b.width);
+    maxY = Math.max(maxY, b.top + b.height);
+  }
+  if (!Number.isFinite(minX)) return null;
+  return { left: minX, top: minY, width: Math.max(40, maxX - minX), height: Math.max(40, maxY - minY) };
+}
+
+function evalCardDistances(box, scrollDy, originX, originY, effSpine, sqX) {
+  const left = box.left;
+  const top = box.top - scrollDy;
+  const right = left + box.width;
+  const bottom = top + box.height;
+  const cx = left + box.width * 0.5;
+  const cy = top + box.height * 0.5;
+  const nearX = Math.max(left, Math.min(originX, right));
+  const nearY = Math.max(top, Math.min(originY, bottom));
+  const minDx = Math.max(0, Math.abs(nearX - originX) - effSpine) * sqX;
+  const minD = Math.hypot(minDx, nearY - originY);
+  const maxAxX = Math.max(Math.abs(originX - left), Math.abs(originX - right));
+  const farDx = Math.max(0, maxAxX - effSpine) * sqX;
+  const farY = Math.max(Math.abs(originY - top), Math.abs(originY - bottom));
+  return { cx, cy, minD, maxCornerD: Math.hypot(farDx, farY) };
+}
+
+/**
+ * Clusters layout items into horizontal rows ordered strictly bottom-to-top
+ * (row 0 = lowest visible row on screen). `.sakura-deco` accents inherit the
+ * sibling `.hero-card` row so they never float in before the hero card itself.
+ */
+function assignBottomUpRows(items, getBox, getEl = null) {
+  if (!items || items.length === 0) return { rowCount: 0 };
+  const viewH = Math.max(1, window.innerHeight);
+  const visible = [];
+  const offscreen = [];
+  const sakura = [];
+  let heroItem = null;
+
+  for (const item of items) {
+    const el = getEl ? getEl(item) : item?.el;
+    if (el?.classList?.contains("sakura-deco")) {
+      sakura.push(item);
+      continue;
+    }
+    if (el?.classList?.contains("hero-card")) heroItem = item;
+    const box = getBox(item);
+    if (!box) {
+      offscreen.push(item);
+      continue;
+    }
+    if (box.top < viewH + 40 && box.top + box.height > -40) {
+      visible.push({ item, cy: box.top + box.height * 0.5 });
+    } else {
+      offscreen.push(item);
+    }
+  }
+
+  for (const item of offscreen) item.rowIndex = 0;
+
+  let rowCount = 0;
+  if (visible.length > 0) {
+    visible.sort((a, b) => b.cy - a.cy);
+    let anchorCy = visible[0].cy;
+    for (const entry of visible) {
+      if (Math.abs(entry.cy - anchorCy) > 48) {
+        rowCount++;
+        anchorCy = entry.cy;
+      }
+      entry.item.rowIndex = rowCount;
+    }
+    rowCount++;
+  }
+
+  for (const item of sakura) {
+    item.rowIndex = heroItem && Number.isFinite(heroItem.rowIndex)
+      ? heroItem.rowIndex
+      : Math.max(0, rowCount - 1);
+  }
+  return { rowCount: Math.max(rowCount, 1) };
+}
+
+/**
+ * Real WebGL2 Optical Lens Warp Controller (ported from `uxpilot-effect`):
+ * - Captures leaving & arriving card subtrees into offscreen Canvas2D textures.
+ * - Physically warps, splits RGB channels, and blurs pixels along the traveling wave crest.
+ * - Hands off cleanly to live 80%-frosted DOM cards with zero brightness dip or blur pop,
+ *   falling back to compositor opacity+transform crossfade if snapshots are unavailable.
+ */
+const cardWarpCtrl = (() => {
+  let active = null;
+  let warpSeq = 0;
+
+  function unwrapOutgoingDom(cur) {
+    cur.outgoingRoot?.remove();
+    cur.outgoingRoot = null;
+    if (cur.gridStage && cur.incomingGrid && cur.gridStage.parentNode) {
+      cur.gridStage.parentNode.replaceChild(cur.incomingGrid, cur.gridStage);
+      cur.gridStage = null;
+    }
+  }
+
+  function cleanup() {
+    lotusScene?.setCardTransitionActive?.(false);
+    if (!active) return;
+    const cur = active;
+    active = null;
+    cur.cancelled = true;
+    if (cur.revealRaf) {
+      cancelAnimationFrame(cur.revealRaf);
+      cur.revealRaf = 0;
+    }
+    if (cur.fallbackRaf) {
+      cancelAnimationFrame(cur.fallbackRaf);
+      cur.fallbackRaf = 0;
+    }
+    unwrapOutgoingDom(cur);
+    if (cur.incomingRoot?.style) {
+      cur.incomingRoot.style.visibility = "";
+    }
+    cur.incomingTargets.forEach((t) => resetTargetWarpStyles(t.el, t.opacityOnly));
+    cur.outgoingTargets.forEach((t) => resetTargetWarpStyles(t.el, t.opacityOnly));
+  }
+
+  function start({
+    outgoingRoot = null,
+    incomingRoot = null,
+    gridStage = null,
+    incomingGrid = null,
+    outgoingEls = [],
+    incomingEls = [],
+    sdfOutgoingEls = [],
+    sdfIncomingEls = [],
+    origin,
+    mode = "card-vertical",
+    cardRadius = 18,
+    intensity = 0.9,
+    isGridOnly = false,
+    singleScreen = false,
+    burnMode = !singleScreen,
+  }) {
+    cleanup();
+    const seq = ++warpSeq;
+    const startScrollTop = getPortfolioScrollTop();
+    const isBurn = Boolean(burnMode && !singleScreen);
+
+    // Batch ALL resting DOM geometry reads ONCE before touching visibility or inline style
+    const outgoingTargets = outgoingEls
+      .map((el) => {
+        const box = measureRestingBox(el);
+        return box ? { el, box, opacityOnly: el.classList.contains("sakura-deco"), cleared: false } : null;
+      })
+      .filter(Boolean);
+
+    const incomingTargets = incomingEls
+      .map((el) => {
+        const box = measureRestingBox(el);
+        return box
+          ? {
+              el,
+              box,
+              opacityOnly: el.classList.contains("sakura-deco"),
+              cleared: false,
+              rank: 0,
+              forgeProgress: 0,
+              forgeDy: 0,
+              forgeScale: 1,
+            }
+          : null;
+      })
+      .filter(Boolean);
+
+    if (isBurn && incomingTargets.length > 0) {
+      const { rowCount: inRows } = assignBottomUpRows(incomingTargets, (t) => t.box, (t) => t.el);
+      const inRowStepMs = inRows > 1 ? Math.min(165, 450 / (inRows - 1)) : 0;
+      for (const t of incomingTargets) {
+        t.revealDelayMs = (t.rowIndex || 0) * inRowStepMs;
+      }
+    }
+
+    const cachedOutgoingEntries = sdfOutgoingEls
+      .map((el) => {
+        const twin = outgoingTargets.find((t) => t.el === el || t.el.contains(el));
+        const box = twin?.box || measureRestingBox(el);
+        if (!box) return null;
+        return {
+          el,
+          ...box,
+          radius: measureWarpRadius(el, box),
+          weightFn: () => {
+            if (state.cancelled) return 0;
+            if (state.hasOpticalWarp) return 1;
+            if (!el.isConnected) return 0;
+            return twin?.cleared ? 0 : 1;
+          },
+        };
+      })
+      .filter(Boolean);
+
+    if (isBurn && cachedOutgoingEntries.length > 0) {
+      const { rowCount: outRows } = assignBottomUpRows(cachedOutgoingEntries, (entry) => entry, (entry) => entry.el);
+      const outRowStepMs = outRows > 1 ? Math.min(160, 420 / (outRows - 1)) : 0;
+      for (const entry of cachedOutgoingEntries) {
+        entry.burnDelayMs = (entry.rowIndex || 0) * outRowStepMs;
+      }
+    }
+
+    const cachedIncomingBoxes = sdfIncomingEls
+      .map((el) => {
+        const twin = incomingTargets.find((t) => t.el === el);
+        const box = twin?.box || measureRestingBox(el);
+        if (!box) return null;
+        return {
+          el,
+          ...box,
+          radius: measureWarpRadius(el, box),
+          stateFn: isBurn
+            ? () => {
+                if (state.cancelled || !state.hasOpticalWarp || !twin) return null;
+                return { p: twin.forgeProgress, dy: twin.forgeDy, scale: twin.forgeScale };
+              }
+            : null,
+        };
+      })
+      .filter(Boolean);
+
+    const state = {
+      seq,
+      cancelled: false,
+      hasOpticalWarp: false,
+      swappedOutDom: false,
+      waveDone: false,
+      revealDone: incomingTargets.length === 0,
+      revealStartMs: null,
+      revealRaf: 0,
+      fallbackRaf: 0,
+      startScrollTop,
+      outgoingRoot,
+      incomingRoot,
+      gridStage,
+      incomingGrid,
+      outgoingTargets,
+      incomingTargets,
+    };
+    active = state;
+
+    const viewH = Math.max(1, window.innerHeight);
+    const outBoxesAll = [...outgoingTargets.map((t) => t.box), ...cachedOutgoingEntries];
+    const outBoxesVisible = outBoxesAll.filter((b) => b.top + b.height >= -40 && b.top <= viewH + 40);
+    const outgoingUnionBox = getUnionBounds(outBoxesVisible.length > 0 ? outBoxesVisible : outBoxesAll);
+    const unionBox = isBurn
+      ? outgoingUnionBox
+      : getUnionBounds([
+          ...outBoxesAll,
+          ...incomingTargets.map((t) => t.box),
+          ...cachedIncomingBoxes,
+        ]);
+    const capFn = innerInst?.captureWarpTarget;
+    const tabClass = activeTab === "tools" || activeTab === "works" ? "portfolio-view-catalog" : "";
+    // A burning/heat-warped outgoing card only needs 0.9x CSS pixels
+    const snapDpr = isBurn ? Math.min(window.devicePixelRatio || 1, 0.9) : Math.min(window.devicePixelRatio || 1, 1.25);
+
+    const prepIncomingFrostedTargets = () => {
+      for (const t of state.incomingTargets) {
+        const hw = t.box.width * 0.5;
+        const hh = t.box.height * 0.5;
+        t.fromBottom = true;
+        t.igLocalX = hw;
+        t.igLocalY = hh;
+        t.maxSpan = Math.max(40, Math.hypot(hw, hh));
+        t.forgeProgress = 0;
+        t.forgeDy = t.opacityOnly ? 0 : 10;
+        t.forgeScale = t.opacityOnly ? 1 : 0.975;
+        t.el.classList.add("is-warping-card");
+        t.el.style.opacity = "0";
+        t.el.style.pointerEvents = "none";
+      }
+    };
+
+    const startBurnReveal = () => {
+      if (state.cancelled || active !== state || state.revealStartMs !== null) return;
+      if (state.incomingTargets.length === 0) {
+        state.revealDone = true;
+        if (state.waveDone) cleanup();
+        return;
+      }
+      state.revealStartMs = performance.now();
+      const tickReveal = (now) => {
+        state.revealRaf = 0;
+        if (state.cancelled || active !== state) return;
+        if (document.hidden || motionPaused || reducedMotionMQ.matches) {
+          cleanup();
+          return;
+        }
+        const elapsed = now - state.revealStartMs;
+        let allDone = true;
+        for (const t of state.incomingTargets) {
+          if (t.cleared || !t.el.isConnected) continue;
+          const cardElapsed = elapsed - (t.revealDelayMs || 0);
+          if (cardElapsed <= 0) {
+            allDone = false;
+            continue;
+          }
+          if (cardElapsed >= 460) {
+            const tailP = (cardElapsed - 460) / 120;
+            t.forgeProgress = 1 + Math.min(0.24, Math.max(0, tailP) * 0.24);
+            t.forgeDy = 0;
+            t.forgeScale = 1;
+            if (!t.domSettled) {
+              t.domSettled = true;
+              resetTargetWarpStyles(t.el, t.opacityOnly);
+            }
+            if (tailP >= 1) {
+              t.cleared = true;
+            } else {
+              allDone = false;
+            }
+            continue;
+          }
+          allDone = false;
+          const u = Math.min(1, Math.max(0, cardElapsed / 460));
+          const ease = 1 - Math.pow(1 - u, 1.9);
+          t.forgeProgress = ease;
+          t.forgeDy = t.opacityOnly ? 0 : (t.fromBottom ? 10 : -8) * (1 - ease);
+          t.forgeScale = t.opacityOnly ? 1 : 0.975 + 0.025 * ease;
+          t.el.style.opacity = t.opacityOnly ? ease.toFixed(3) : "1";
+          if (!t.opacityOnly) {
+            const M_PAD = 64;
+            const crestR = -20 + ease * (t.maxSpan + 108);
+            const r0 = Math.max(0, crestR - 34).toFixed(1);
+            const r1 = Math.max(1, crestR + 18).toFixed(1);
+            const cx = (t.igLocalX + M_PAD).toFixed(1);
+            const cy = (t.igLocalY + M_PAD).toFixed(1);
+            const maskStr = `radial-gradient(circle at ${cx}px ${cy}px, #000 ${r0}px, transparent ${r1}px)`;
+            if (!t.maskBoxInit) {
+              t.maskBoxInit = true;
+              const maskW = `${(t.box.width + M_PAD * 2).toFixed(1)}px ${(t.box.height + M_PAD * 2).toFixed(1)}px`;
+              const maskPos = `-${M_PAD}px -${M_PAD}px`;
+              t.el.style.maskClip = "no-clip";
+              t.el.style.webkitMaskClip = "no-clip";
+              t.el.style.maskOrigin = "border-box";
+              t.el.style.webkitMaskOrigin = "border-box";
+              t.el.style.maskPosition = maskPos;
+              t.el.style.webkitMaskPosition = maskPos;
+              t.el.style.maskSize = maskW;
+              t.el.style.webkitMaskSize = maskW;
+              t.el.style.maskRepeat = "no-repeat";
+              t.el.style.webkitMaskRepeat = "no-repeat";
+            }
+            t.el.style.maskImage = maskStr;
+            t.el.style.webkitMaskImage = maskStr;
+            t.el.style.transform = `translate3d(0, ${t.forgeDy.toFixed(2)}px, 0) scale(${t.forgeScale.toFixed(4)})`;
+          }
+          if (u >= 0.55 && t.el.style.pointerEvents === "none") {
+            t.el.style.pointerEvents = "";
+          }
+        }
+        if (allDone) {
+          state.revealDone = true;
+          if (state.waveDone) cleanup();
+        } else {
+          state.revealRaf = requestAnimationFrame(tickReveal);
+        }
+      };
+      state.revealRaf = requestAnimationFrame(tickReveal);
+    };
+
+    const startTwoBeatFallback = () => {
+      if (state.cancelled || active !== state || state.fallbackRaf) return;
+      for (const t of state.outgoingTargets) {
+        t.el.classList.add("is-warping-card");
+      }
+      const startAt = performance.now();
+      const tickFallback = (now) => {
+        state.fallbackRaf = 0;
+        if (state.cancelled || active !== state) return;
+        if (document.hidden || motionPaused || reducedMotionMQ.matches) {
+          cleanup();
+          return;
+        }
+        const p = Math.min(1, (now - startAt) / 220);
+        const s = p * p * (3 - 2 * p);
+        for (const t of state.outgoingTargets) {
+          if (t.cleared || !t.el.isConnected) continue;
+          t.el.style.opacity = (1 - s).toFixed(3);
+          if (!t.opacityOnly) {
+            t.el.style.transform = `translate3d(0, ${(-8 * s).toFixed(2)}px, 0) scale(${(1 - 0.024 * s).toFixed(4)})`;
+          }
+        }
+        if (p >= 1) {
+          unwrapOutgoingDom(state);
+          startBurnReveal();
+        } else {
+          state.fallbackRaf = requestAnimationFrame(tickFallback);
+        }
+      };
+      state.fallbackRaf = requestAnimationFrame(tickFallback);
+    };
+
+    if (isBurn) {
+      // Keep incomingRoot laid out (no visibility: hidden) so live backdrop-filter blur stays active from frame 1
+      prepIncomingFrostedTargets();
+    } else {
+      if (!singleScreen && state.incomingRoot?.style) {
+        state.incomingRoot.style.visibility = "hidden";
+      }
+      if (!capFn || !unionBox) {
+        for (const t of state.incomingTargets) {
+          t.el.classList.add("is-warping-card");
+          t.el.style.opacity = "0";
+          if (!t.opacityOnly) t.el.style.transform = "translate3d(0, 8px, 0) scale(0.976)";
+        }
+        for (const t of state.outgoingTargets) {
+          t.el.classList.add("is-warping-card");
+        }
+      }
+    }
+
+    const launchWave = (fx, leavingSnap) => {
+      if (state.cancelled || active !== state || seq !== warpSeq) return;
+      lotusScene?.setCardTransitionActive?.(true);
+      const opticalReady = Boolean(leavingSnap?.canvas && (singleScreen || isBurn));
+      state.hasOpticalWarp = opticalReady;
+
+      if (!opticalReady && !isBurn && state.incomingRoot?.style) {
+        state.incomingRoot.style.visibility = "";
+        for (const t of state.incomingTargets) {
+          t.el.classList.add("is-warping-card");
+          t.el.style.opacity = "0";
+          if (!t.opacityOnly) t.el.style.transform = "translate3d(0, 8px, 0) scale(0.976)";
+        }
+        for (const t of state.outgoingTargets) {
+          t.el.classList.add("is-warping-card");
+        }
+      }
+
+      if (isBurn && !opticalReady) {
+        startTwoBeatFallback();
+      }
+
+      fx.clearCardWaves(opticalReady ? 0 : 90);
+      fx.trigger({
+        mode,
+        originX: origin.x,
+        originY: origin.y,
+        cachedIncomingBoxes,
+        cachedOutgoingEntries,
+        leavingSnap: opticalReady ? leavingSnap : null,
+        singleScreen: opticalReady && singleScreen,
+        burnMode: opticalReady && isBurn,
+        scrollEl: portfolioScroll,
+        cardRadius,
+        intensity,
+        onFrame({ phase, burnProgress = 0, screenAlpha = 0, radius, spine = 0, originX, originY, squash, gravity, done }) {
+          if (state.cancelled || active !== state) return;
+          if (done || phase === "done") {
+            state.waveDone = true;
+            if (isBurn) {
+              if (!state.hasOpticalWarp) {
+                if (state.revealStartMs !== null && !state.revealDone) return;
+                if (state.fallbackRaf) return;
+              } else if (state.revealStartMs !== null && !state.revealDone && !document.hidden && !motionPaused && !reducedMotionMQ.matches) {
+                return;
+              }
+            }
+            cleanup();
+            return;
+          }
+
+          if (isBurn && state.hasOpticalWarp) {
+            if (!state.swappedOutDom) {
+              state.swappedOutDom = true;
+              unwrapOutgoingDom(state);
+            }
+            if (burnProgress >= 0.44 && state.revealStartMs === null) {
+              startBurnReveal();
+            }
+            return;
+          }
+
+          if (isBurn) {
+            // 2-beat DOM fallback is already driven cleanly by startTwoBeatFallback()
+            return;
+          }
+
+          if (state.hasOpticalWarp) {
+            if (!state.swappedOutDom) {
+              state.swappedOutDom = true;
+              unwrapOutgoingDom(state);
+              if (singleScreen && state.incomingRoot?.style) {
+                state.incomingRoot.style.visibility = "hidden";
+              }
+            }
+
+            if (phase === "settle") {
+              if (state.incomingRoot?.style) {
+                state.incomingRoot.style.visibility = "";
+              }
+              // Keep composite over 80%-opaque frosted glass locked at exact 0.80 alpha
+              const s = Math.max(0, Math.min(1, screenAlpha));
+              const liveOp = ((1 - s) / Math.max(0.2, 1 - 0.8 * s)).toFixed(3);
+              for (const t of state.incomingTargets) {
+                if (t.el.isConnected) t.el.style.opacity = liveOp;
+              }
+            }
+            return;
+          }
+
+          // Fallback path for non-burn transitions (compositor opacity + transform crossfade)
+          const scrollDy = getPortfolioScrollTop() - state.startScrollTop;
+
+          if (phase === "anticipation") {
+            const pullMag = Math.min(7, Math.max(0, gravity * 0.28));
+            for (const t of state.outgoingTargets) {
+              if (t.opacityOnly || !t.el.isConnected) continue;
+              const cx = t.box.left + t.box.width * 0.5;
+              const cy = t.box.top - scrollDy + t.box.height * 0.5;
+              const dx = originX - cx;
+              const dy = originY - cy;
+              const dist = Math.max(1, Math.hypot(dx, dy));
+              const px = (dx / dist) * pullMag;
+              const py = (dy / dist) * pullMag;
+              t.el.style.transform = `translate3d(${px.toFixed(2)}px, ${py.toFixed(2)}px, 0) scale(0.992)`;
+            }
+            return;
+          }
+
+          const band = 56;
+          const sqX = Math.max(0.6, squash || 1);
+          const effSpine = (spine || 0) * 0.85;
+          let anyOutgoingAlive = false;
+
+          for (const t of state.outgoingTargets) {
+            if (t.cleared || !t.el.isConnected) continue;
+            const { minD, maxCornerD } = evalCardDistances(t.box, scrollDy, originX, originY, effSpine, sqX);
+            const span = Math.max(24, maxCornerD - minD + band * 2);
+            const rawP = (radius - (minD - band)) / span;
+
+            if (rawP >= 1) {
+              t.cleared = true;
+              t.el.style.opacity = "0";
+              if (!t.opacityOnly) t.el.style.transform = "";
+              continue;
+            }
+            anyOutgoingAlive = true;
+            if (rawP <= 0) continue;
+
+            const s = rawP * rawP * (3 - 2 * rawP);
+            t.el.style.opacity = (1 - s).toFixed(3);
+            if (!t.opacityOnly) {
+              t.el.style.transform = `translate3d(0, ${(-6 * s).toFixed(2)}px, 0) scale(${(1 - 0.024 * s).toFixed(4)})`;
+            }
+          }
+
+          if (!anyOutgoingAlive && state.outgoingRoot) {
+            unwrapOutgoingDom(state);
+          }
+
+          for (const t of state.incomingTargets) {
+            if (t.cleared || !t.el.isConnected) continue;
+            const { minD, maxCornerD } = evalCardDistances(t.box, scrollDy, originX, originY, effSpine, sqX);
+            const span = Math.max(24, maxCornerD - minD + band * 2);
+            const rawP = (radius - (minD - band)) / span;
+
+            if (rawP >= 1) {
+              t.cleared = true;
+              resetTargetWarpStyles(t.el, t.opacityOnly);
+              continue;
+            }
+            if (rawP <= 0) {
+              t.el.style.opacity = "0";
+              continue;
+            }
+
+            const s = rawP * rawP * (3 - 2 * rawP);
+            t.el.style.opacity = s.toFixed(3);
+            if (!t.opacityOnly) {
+              t.el.style.transform = `translate3d(0, ${(8 * (1 - s)).toFixed(2)}px, 0) scale(${(0.976 + 0.024 * s).toFixed(4)})`;
+            }
+          }
+        },
+      });
+    };
+
+    const fxPromise = waveFxInst ? Promise.resolve(waveFxInst) : loadWaveFx();
+    const snapPromise = capFn && unionBox && (singleScreen || isBurn)
+      ? capFn(singleScreen ? incomingRoot : outgoingRoot, unionBox, { dpr: snapDpr, isGridOnly, tabClass })
+      : Promise.resolve(null);
+
+    Promise.all([fxPromise, snapPromise])
+      .then(([fx, leavingSnap]) => {
+        launchWave(fx, leavingSnap);
+      })
+      .catch(() => cleanup());
+  }
+
+  return { cleanup, start };
+})();
+
+btnLangToggle?.addEventListener("click", (e) => {
+  const canWarp = stage === "open" && innerInst && !reducedMotionMQ.matches && !motionPaused;
+  const oldView = canWarp ? portfolioMain?.querySelector(".portfolio-view-inner") : null;
+  let outgoingClone = null;
+  let outgoingEls = [];
+  let sdfOutgoingEls = [];
+
+  if (oldView) {
+    clearBloomEntering();
+    cardWarpCtrl.cleanup();
+    const oldScroll = getPortfolioScrollTop();
+    outgoingClone = oldView.cloneNode(true);
+    stripDuplicateIds(outgoingClone);
+    outgoingClone.inert = true;
+    outgoingClone.setAttribute("aria-hidden", "true");
+    outgoingClone.classList.remove("portfolio-view-incoming");
+    outgoingClone.classList.add("portfolio-view-outgoing");
+    if (oldScroll > 0) outgoingClone.style.top = `${-oldScroll}px`;
+    outgoingEls = getDomWarpTargets(outgoingClone, { tab: activeTab });
+    sdfOutgoingEls = getSdfWarpTargets(outgoingClone, { tab: activeTab });
+  }
+
   currentLang = currentLang === "en" ? "vi" : "en";
-  applyLanguageUi(true);
+  applyLanguageUi(true, { skipOpenRerender: Boolean(outgoingClone) });
+
+  if (stage === "open" && innerInst) {
+    if (outgoingClone) {
+      renderActiveView({ immediateFilterPill: true });
+      const incomingView = portfolioMain?.querySelector(".portfolio-view-inner");
+      incomingView?.classList.add("portfolio-view-incoming");
+      portfolioMain?.appendChild(outgoingClone);
+      const sdfIn = getSdfWarpTargets(incomingView, { tab: activeTab });
+      const firstBox = sdfIn[0]?.getBoundingClientRect();
+      const ox = e.clientX || (firstBox ? firstBox.right - 28 : window.innerWidth * 0.5);
+      const oy = e.clientY || (firstBox ? firstBox.top + 28 : window.innerHeight * 0.35);
+      cardWarpCtrl.start({
+        outgoingRoot: outgoingClone,
+        incomingRoot: incomingView,
+        outgoingEls,
+        incomingEls: getDomWarpTargets(incomingView, { tab: activeTab }),
+        sdfOutgoingEls,
+        sdfIncomingEls: sdfIn,
+        origin: { x: ox, y: oy },
+        mode: "card-center",
+        intensity: 0.78,
+      });
+      requestAnimationFrame(() => innerInst?.uiFx.syncNavPill(false));
+    } else {
+      const cardEls = getActiveCardElements(portfolioMain, activeTab);
+      if (cardEls.length > 0 && !reducedMotionMQ.matches && !motionPaused) {
+        const firstBox = cardEls[0].getBoundingClientRect();
+        loadWaveFx().then((fx) => {
+          fx.clearCardWaves(90);
+          fx.trigger({
+            mode: "card-center",
+            originX: e.clientX || firstBox.right - 24,
+            originY: e.clientY || firstBox.top + 24,
+            cardEls,
+            scrollEl: portfolioScroll,
+            intensity: 0.72,
+          });
+        }).catch(() => {});
+      }
+    }
+  }
 });
 
 btnMotionToggle?.addEventListener("click", () => {
@@ -355,35 +1226,97 @@ async function copyText(text, message) {
   }
 }
 
-function wireRenderedViewInteractions() {
+function wireRenderedViewInteractions(inner) {
   portfolioMain.querySelectorAll("[data-nav-tab]").forEach((el) => {
     el.addEventListener("click", (e) => {
       const target = normalizeTab(el.dataset.navTab);
       if (target) {
         e.preventDefault();
-        navigateTo(target);
+        navigateTo(target, true, e);
       }
     });
   });
 
+  function triggerFilterCrossWarp(filterType, nextFilter, btn, e) {
+    if (isNavLocked()) return;
+    const isUse = filterType === "use";
+    if (isUse && nextFilter === activeUseFilter) return;
+    if (!isUse && nextFilter === activeWorkFilter) return;
+
+    const r = btn.getBoundingClientRect();
+    const ox = e.clientX || r.left + r.width * 0.5;
+    const oy = e.clientY || r.top + r.height * 0.5;
+    const canWarp = stage === "open" && !reducedMotionMQ.matches && !motionPaused;
+    const oldGrid = canWarp ? portfolioMain.querySelector(".uses-grid, .works-grid") : null;
+    let outgoingGrid = null;
+    let oldGridTop = 0;
+    let outgoingEls = [];
+
+    if (oldGrid) {
+      clearBloomEntering();
+      cardWarpCtrl.cleanup();
+      oldGridTop = oldGrid.getBoundingClientRect().top;
+      outgoingGrid = oldGrid.cloneNode(true);
+      stripDuplicateIds(outgoingGrid);
+      outgoingGrid.inert = true;
+      outgoingGrid.setAttribute("aria-hidden", "true");
+      outgoingGrid.classList.remove("filter-grid-incoming");
+      outgoingGrid.classList.add("filter-grid-outgoing");
+      outgoingEls = getDomWarpTargets(outgoingGrid, { tab: activeTab, gridOnly: true });
+    }
+
+    if (isUse) activeUseFilter = nextFilter;
+    else activeWorkFilter = nextFilter;
+
+    renderActiveView({ immediateFilterPill: false });
+
+    const newGrid = portfolioMain.querySelector(".uses-grid, .works-grid");
+    if (outgoingGrid && newGrid && newGrid.parentNode) {
+      const stageEl = document.createElement("div");
+      stageEl.className = "filter-grid-stage";
+      newGrid.parentNode.replaceChild(stageEl, newGrid);
+      stageEl.appendChild(outgoingGrid);
+      stageEl.appendChild(newGrid);
+      newGrid.classList.add("filter-grid-incoming");
+      const stageTop = stageEl.getBoundingClientRect().top;
+      outgoingGrid.style.top = `${(oldGridTop - stageTop).toFixed(1)}px`;
+
+      const incomingEls = getDomWarpTargets(newGrid, { tab: activeTab, gridOnly: true });
+      cardWarpCtrl.start({
+        outgoingRoot: outgoingGrid,
+        incomingRoot: newGrid,
+        gridStage: stageEl,
+        incomingGrid: newGrid,
+        outgoingEls,
+        incomingEls,
+        sdfOutgoingEls: outgoingEls,
+        sdfIncomingEls: incomingEls,
+        origin: { x: ox, y: oy },
+        mode: "card-vertical",
+        cardRadius: isUse ? 16 : 18,
+        intensity: 0.86,
+        isGridOnly: true,
+      });
+      lockNavSwitching(NAV_REJECT_MS);
+    }
+  }
+
   portfolioMain.querySelectorAll("[data-use-filter]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      activeUseFilter = btn.dataset.useFilter || "Software";
-      renderActiveView();
+    btn.addEventListener("click", (e) => {
+      triggerFilterCrossWarp("use", btn.dataset.useFilter || "Software", btn, e);
     });
   });
 
   portfolioMain.querySelectorAll("[data-work-filter]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      activeWorkFilter = btn.dataset.workFilter || "All";
-      renderActiveView();
+    btn.addEventListener("click", (e) => {
+      triggerFilterCrossWarp("work", btn.dataset.workFilter || "All", btn, e);
     });
   });
 
   // Only Peripherals cards carry data-use-id and open a detail modal; Software cards stay static.
   portfolioMain.querySelectorAll("[data-use-id]").forEach((card) => {
     card.addEventListener("click", () => {
-      const peripherals = getToolsGroupItems(DATA, "Peripherals");
+      const peripherals = inner.getToolsGroupItems(DATA, "Peripherals");
       const item = peripherals.find((u) => u.id === card.dataset.useId);
       if (!item) return;
       const title = loc(item, "title", "");
@@ -396,9 +1329,9 @@ function wireRenderedViewInteractions() {
         imgSrc && imgSrc !== "#"
           ? `<img src="${esc(imgSrc)}" alt="${esc(title)}" data-fallback="true" data-kind="gear" data-icon-type="${esc(item.iconType || "palette")}">`
           : item.badge
-            ? getToolMonogramHtml(item.badge, item.accent)
-            : getGearIllustrationSvg(item.iconType);
-      dialogCtrl.open(
+            ? inner.getToolMonogramHtml(item.badge, item.accent)
+            : inner.getGearIllustrationSvg(item.iconType);
+      inner.dialogCtrl.open(
         card,
         `${subtitle || "tool"}${status ? ` · ${status}` : ""}`,
         visualHtml,
@@ -412,14 +1345,14 @@ function wireRenderedViewInteractions() {
 
   portfolioMain.querySelectorAll("[data-work-id]").forEach((card) => {
     card.addEventListener("click", () => {
-      const work = getWorksList(DATA).find((w) => w.id === card.dataset.workId);
+      const work = inner.getWorksList(DATA).find((w) => w.id === card.dataset.workId);
       if (!work) return;
       const title = loc(work, "title", "");
       const category = loc(work, "category", "work");
       const status = loc(work, "status", "");
       const desc = loc(work, "description", "");
-      const media = dialogCtrl.renderWorkMedia(work);
-      dialogCtrl.open(
+      const media = inner.dialogCtrl.renderWorkMedia(work);
+      inner.dialogCtrl.open(
         card,
         `${category}${work.year ? ` · ${work.year}` : ""}`,
         media.visualHtml,
@@ -432,47 +1365,111 @@ function wireRenderedViewInteractions() {
     });
   });
 
-  document.getElementById("btn-copy-handle")?.addEventListener("click", () => {
+  function triggerCopyWave(e) {
+    const viewInner = portfolioMain?.querySelector(".portfolio-view-inner");
+    const cardEls = getActiveCardElements(viewInner, activeTab);
+    const firstBox = cardEls[0]?.getBoundingClientRect();
+    const ox = e?.clientX || (firstBox ? firstBox.left + firstBox.width * 0.5 : window.innerWidth * 0.5);
+    const oy = e?.clientY || (firstBox ? firstBox.bottom - 36 : window.innerHeight * 0.6);
+    if (viewInner && cardEls.length > 0 && !reducedMotionMQ.matches && !motionPaused) {
+      cardWarpCtrl.start({
+        incomingRoot: viewInner,
+        outgoingEls: [],
+        incomingEls: getDomWarpTargets(viewInner, { tab: activeTab }),
+        sdfOutgoingEls: [],
+        sdfIncomingEls: cardEls,
+        origin: { x: ox, y: oy },
+        mode: "card-center",
+        cardRadius: 18,
+        intensity: 0.78,
+        singleScreen: true,
+      });
+    }
+  }
+
+  document.getElementById("btn-copy-handle")?.addEventListener("click", (e) => {
     const tag = DATA.profile?.tag || "@sachikofukuari";
     copyText(tag, `${uiStr("copiedPrefix")} ${tag}`);
+    triggerCopyWave(e);
   });
 
-  document.getElementById("btn-copy-url")?.addEventListener("click", () => {
+  document.getElementById("btn-copy-url")?.addEventListener("click", (e) => {
     copyText(window.location.href, uiStr("copiedLink"));
+    triggerCopyWave(e);
   });
 
-  musicCtrl.wireHomeWidgetControls();
+  inner.musicCtrl.wireHomeWidgetControls();
 }
 
-function renderActiveView() {
-  if (!portfolioMain) return;
+function renderActiveView({ immediateFilterPill = true, bloomEnter = false } = {}) {
+  const inner = innerInst;
+  if (!portfolioMain || !inner) return;
+  clearTimeout(bloomCleanupTimer);
+  bloomCleanupTimer = 0;
+
   const ctx = {
     data: DATA,
     currentLang,
     activeUseFilter,
     activeWorkFilter,
     avatarSrc: resolveAvatarSrc(),
-    musicCtrl,
-    vitalsCtrl,
+    musicCtrl: inner.musicCtrl,
+    vitalsCtrl: inner.vitalsCtrl,
     loc,
     uiStr,
   };
 
   let html = "";
-  if (activeTab === "tools") html = renderToolsView(ctx);
-  else if (activeTab === "works") html = renderWorksView(ctx);
-  else if (activeTab === "contact") html = renderContactView(ctx);
-  else html = renderHomeView(ctx);
+  if (activeTab === "tools") html = inner.renderToolsView(ctx);
+  else if (activeTab === "works") html = inner.renderWorksView(ctx);
+  else if (activeTab === "contact") html = inner.renderContactView(ctx);
+  else html = inner.renderHomeView(ctx);
 
-  portfolioMain.innerHTML = html;
-  attachImageFallbacks(portfolioMain);
-  wireRenderedViewInteractions();
-  vitalsCtrl.syncLifecycle();
-  musicCtrl.syncControlsDom();
-  musicCtrl.syncPolling();
+  if (bloomEnter && !reducedMotionMQ.matches && !motionPaused) {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    const preInner = tpl.content.querySelector(".portfolio-view-inner");
+    if (preInner) preInner.classList.add("is-bloom-entering");
+    portfolioMain.replaceChildren(tpl.content);
+
+    const viewInner = portfolioMain.querySelector(".portfolio-view-inner");
+    if (viewInner) {
+      const targets = Array.from(
+        viewInner.querySelectorAll(
+          ".hero-card, .sakura-deco, .widget-card, .section-head-centered, .filter-pills, .use-card, .work-card, .glass-panel, .link-row-card"
+        )
+      );
+      const measured = targets
+        .map((el) => {
+          const box = measureRestingBox(el);
+          return box ? { el, box } : null;
+        })
+        .filter(Boolean);
+      const { rowCount } = assignBottomUpRows(measured, (m) => m.box, (m) => m.el);
+      for (const m of measured) {
+        m.el.style.setProperty("--bloom-i", String(Math.min(m.rowIndex || 0, 8)));
+      }
+      const maxRow = Math.max(0, rowCount - 1);
+      const totalBloomMs = 760 + Math.min(maxRow, 8) * 120 + 780;
+      bloomCleanupTimer = setTimeout(() => {
+        bloomCleanupTimer = 0;
+        viewInner.classList.remove("is-bloom-entering");
+      }, totalBloomMs);
+    }
+  } else {
+    portfolioMain.innerHTML = html;
+  }
+
+  inner.attachImageFallbacks(portfolioMain);
+  inner.warmSnapshotAssets?.(portfolioMain);
+  wireRenderedViewInteractions(inner);
+  inner.uiFx.syncFilterPills(portfolioMain, immediateFilterPill);
+  inner.vitalsCtrl.syncLifecycle();
+  inner.musicCtrl.syncControlsDom();
+  inner.musicCtrl.syncPolling();
 }
 
-function updateNavState() {
+function updateNavState(immediatePill = false) {
   navButtons.forEach((btn) => {
     if (btn.dataset.tab === activeTab) {
       btn.setAttribute("aria-current", "page");
@@ -480,6 +1477,7 @@ function updateNavState() {
       btn.removeAttribute("aria-current");
     }
   });
+  innerInst?.uiFx.syncNavPill(immediatePill);
 }
 
 function focusViewHeading() {
@@ -501,10 +1499,58 @@ function resetPortfolioScroll() {
 
 const TAB_INDEX = { home: 0, tools: 1, works: 2, contact: 3 };
 
-function navigateTo(nextTab, updateHash = true) {
+function resolveTabWaveOrigin(targetTab, triggerEvent) {
+  if (triggerEvent && Number.isFinite(triggerEvent.clientX) && triggerEvent.clientX > 0) {
+    return { x: triggerEvent.clientX, y: triggerEvent.clientY };
+  }
+  const btn = navButtons.find((b) => b.dataset.tab === targetTab);
+  if (btn) {
+    const r = btn.getBoundingClientRect();
+    if (r.width > 0) return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 };
+  }
+  return { x: window.innerWidth * 0.5, y: window.innerHeight - 40 };
+}
+
+let navSeq = 0;
+
+async function navigateTo(nextTab, updateHash = true, triggerEvent = null) {
   const targetTab = normalizeTab(nextTab);
   if (!targetTab) return;
   if (targetTab === activeTab && portfolioMain.innerHTML.trim() !== "") return;
+  if (updateHash && stage === "open" && portfolioMain.innerHTML.trim() !== "" && isNavLocked()) return;
+
+  const myNavSeq = ++navSeq;
+  if (!innerInst) {
+    await loadInnerRuntime();
+    if (myNavSeq !== navSeq || stage === "intro") return;
+    if (targetTab === activeTab && portfolioMain.innerHTML.trim() !== "") return;
+    if (updateHash && stage === "open" && portfolioMain.innerHTML.trim() !== "" && isNavLocked()) return;
+  }
+
+  clearTimeout(bloomCardTimer);
+  bloomCardTimer = 0;
+  clearBloomEntering();
+
+  const prevTab = activeTab;
+  const canAnimateWave = stage === "open" && !reducedMotionMQ.matches && !motionPaused;
+  const existingView = canAnimateWave ? portfolioMain.querySelector(".portfolio-view-inner") : null;
+  let outgoingClone = null;
+  let outgoingEls = [];
+  let sdfOutgoingEls = [];
+
+  if (existingView) {
+    cardWarpCtrl.cleanup();
+    const prevScroll = getPortfolioScrollTop();
+    outgoingClone = existingView.cloneNode(true);
+    stripDuplicateIds(outgoingClone);
+    outgoingClone.inert = true;
+    outgoingClone.setAttribute("aria-hidden", "true");
+    outgoingClone.classList.remove("portfolio-view-incoming");
+    outgoingClone.classList.add("portfolio-view-outgoing");
+    if (prevScroll > 0) outgoingClone.style.top = `${-prevScroll}px`;
+    outgoingEls = getDomWarpTargets(outgoingClone, { tab: prevTab });
+    sdfOutgoingEls = getSdfWarpTargets(outgoingClone, { tab: prevTab });
+  }
 
   if (targetTab === "tools" && activeTab !== "tools") {
     activeUseFilter = "Software";
@@ -515,15 +1561,35 @@ function navigateTo(nextTab, updateHash = true) {
     history.pushState(null, "", `#${targetTab}`);
   }
 
-  renderActiveView();
-  updateNavState();
+  updateNavState(false);
+
+  const origin = resolveTabWaveOrigin(targetTab, triggerEvent);
   resetPortfolioScroll();
+  renderActiveView({ immediateFilterPill: true });
   focusViewHeading();
+
+  const incomingView = portfolioMain.querySelector(".portfolio-view-inner");
+  if (outgoingClone && incomingView) {
+    incomingView.classList.add("portfolio-view-incoming");
+    portfolioMain.appendChild(outgoingClone);
+    cardWarpCtrl.start({
+      outgoingRoot: outgoingClone,
+      incomingRoot: incomingView,
+      outgoingEls,
+      incomingEls: getDomWarpTargets(incomingView, { tab: targetTab }),
+      sdfOutgoingEls,
+      sdfIncomingEls: getSdfWarpTargets(incomingView, { tab: targetTab }),
+      origin,
+      mode: "card-vertical",
+      intensity: 0.92,
+    });
+    lockNavSwitching(NAV_REJECT_MS);
+  }
 }
 
 navButtons.forEach((btn) => {
-  btn.addEventListener("click", () => {
-    navigateTo(btn.dataset.tab);
+  btn.addEventListener("click", (e) => {
+    navigateTo(btn.dataset.tab, true, e);
   });
 });
 
@@ -554,6 +1620,7 @@ let transitionUnlockTimer = 0;
 let exitCleanupTimer = 0;
 let focusHeadingTimer = 0;
 let restoreFocusTimer = 0;
+let openSeq = 0;
 
 function lockTransition(durationMs) {
   transitionLocked = true;
@@ -571,16 +1638,29 @@ function lockTransition(durationMs) {
 
 function openPortfolio(updateHash = true) {
   if (stage === "open" || transitionLocked) return;
+  openSeq++;
+  const seq = openSeq;
+
   clearTimeout(exitCleanupTimer);
   exitCleanupTimer = 0;
   clearTimeout(focusHeadingTimer);
   focusHeadingTimer = 0;
   clearTimeout(restoreFocusTimer);
   restoreFocusTimer = 0;
+  clearTimeout(bloomCardTimer);
+  bloomCardTimer = 0;
+  clearBloomEntering();
+  clearNavLock();
+  cardWarpCtrl.cleanup();
+  lotusScene?.setCardTransitionActive?.(false);
+  waveFxInst?.clearCardWaves(0);
+  if (portfolioMain) portfolioMain.textContent = "";
+
   lotusScene?.setTabIndex(TAB_INDEX[activeTab] || 0);
   lotusScene?.setBloom(true);
   greetingCtrl.clearWriteMasks();
   lockTransition(1780);
+  lockNavSwitching(900);
   stage = "open";
   bodyEl.dataset.stage = "open";
   portfolioShell.inert = false;
@@ -595,29 +1675,74 @@ function openPortfolio(updateHash = true) {
     history.pushState(null, "", `#${activeTab}`);
   }
 
-  resetPortfolioScroll();
-  renderActiveView();
-  updateNavState();
+  const heartX = window.innerWidth * 0.5;
+  const heartY = window.innerHeight * 0.56;
+  updateNavState(true);
   greetingCtrl.resetMotion();
+
+  petalCursor.emitWavePuff(heartX, heartY, "radial");
+
+  // Defer DOM build off bloom frame 0 so lotus unfold + radial burst begin cleanly
+  requestAnimationFrame(() => {
+    if (seq !== openSeq || stage !== "open") return;
+    requestAnimationFrame(async () => {
+      if (seq !== openSeq || stage !== "open") return;
+      await loadInnerRuntime();
+      if (seq !== openSeq || stage !== "open") return;
+      resetPortfolioScroll();
+      renderActiveView({ immediateFilterPill: true, bloomEnter: true });
+      updateNavState(true);
+    });
+  });
+
+  bloomCardTimer = setTimeout(async () => {
+    bloomCardTimer = 0;
+    if (seq !== openSeq || stage !== "open" || reducedMotionMQ.matches || motionPaused) return;
+    await loadInnerRuntime();
+    if (seq !== openSeq || stage !== "open") return;
+    const cardEls = getActiveCardElements(portfolioMain, activeTab);
+    if (cardEls.length > 0) {
+      const fx = waveFxInst || await loadWaveFx();
+      if (seq !== openSeq || stage !== "open") return;
+      fx.trigger({
+        mode: "card-center",
+        originX: heartX,
+        originY: heartY,
+        cardEls,
+        scrollEl: portfolioScroll,
+        intensity: 0.78,
+      });
+    }
+  }, 830);
 
   focusHeadingTimer = setTimeout(() => {
     focusHeadingTimer = 0;
-    if (stage === "open") focusViewHeading();
+    if (seq === openSeq && stage === "open") focusViewHeading();
   }, 1050);
 }
 
 function closeToIntro(restoreFocus = false, updateHash = true) {
   if (stage === "intro" || transitionLocked) return;
-  dialogCtrl.close();
+  openSeq++;
+  const seq = openSeq;
+
+  clearTimeout(bloomCardTimer);
+  bloomCardTimer = 0;
+  clearBloomEntering();
+  clearNavLock();
+  cardWarpCtrl.cleanup();
+  lotusScene?.setCardTransitionActive?.(false);
+  waveFxInst?.clearCardWaves(0);
+  innerInst?.dialogCtrl.close();
   clearTimeout(focusHeadingTimer);
   focusHeadingTimer = 0;
   clearTimeout(restoreFocusTimer);
   restoreFocusTimer = 0;
   lockTransition(2300);
   stage = "intro";
-  vitalsCtrl.syncLifecycle();
-  musicCtrl.syncPolling();
-  musicCtrl.syncMiniPlayerDom();
+  innerInst?.vitalsCtrl.syncLifecycle();
+  innerInst?.musicCtrl.syncPolling();
+  innerInst?.musicCtrl.syncMiniPlayerDom();
   bodyEl.dataset.stage = "intro";
   portfolioShell.inert = true;
   portfolioShell.setAttribute("aria-hidden", "true");
@@ -634,10 +1759,17 @@ function closeToIntro(restoreFocus = false, updateHash = true) {
   clearTimeout(exitCleanupTimer);
   exitCleanupTimer = setTimeout(() => {
     exitCleanupTimer = 0;
-    if (stage === "intro") resetPortfolioScroll();
+    if (stage === "intro") {
+      resetPortfolioScroll();
+      if (portfolioMain) portfolioMain.textContent = "";
+    }
   }, 420);
 
   lotusScene?.setBloom(false);
+  const heartX = window.innerWidth * 0.5;
+  const heartY = window.innerHeight * 0.56;
+
+  petalCursor.emitWavePuff(heartX, heartY, "inward");
   greetingCtrl.playWriteAnimation(200);
 
   if (restoreFocus) {
@@ -656,7 +1788,7 @@ btnBackIntro?.addEventListener("click", (e) => closeToIntro(e.detail === 0));
 window.addEventListener(
   "wheel",
   (e) => {
-    if (e.ctrlKey || dialogCtrl.isOpen() || transitionLocked) return;
+    if (e.ctrlKey || innerInst?.dialogCtrl.isOpen() || transitionLocked) return;
     clearTimeout(wheelResetTimer);
     wheelResetTimer = setTimeout(() => {
       introWheelAccum = 0;
@@ -692,7 +1824,7 @@ window.addEventListener(
 window.addEventListener(
   "touchmove",
   (e) => {
-    if (touchStartY == null || dialogCtrl.isOpen() || transitionLocked) return;
+    if (touchStartY == null || innerInst?.dialogCtrl.isOpen() || transitionLocked) return;
     const currentY = e.touches[0]?.clientY;
     if (currentY == null) return;
     const dy = touchStartY - currentY;
@@ -731,11 +1863,11 @@ window.addEventListener("keydown", (e) => {
   }
 
   if (stage === "open") {
-    if (e.key === "Escape" && !dialogCtrl.isOpen()) {
+    if (e.key === "Escape" && !innerInst?.dialogCtrl.isOpen()) {
       closeToIntro(true);
       return;
     }
-    if (!dialogCtrl.isOpen()) {
+    if (!innerInst?.dialogCtrl.isOpen()) {
       const keyMap = { 1: "home", 2: "tools", 3: "works", 4: "contact" };
       if (keyMap[e.key]) {
         e.preventDefault();
@@ -744,19 +1876,22 @@ window.addEventListener("keydown", (e) => {
       }
       if (e.code === "Space" && !document.activeElement?.closest?.("button, a, [role='button']")) {
         e.preventDefault();
-        musicCtrl.togglePlayback();
+        innerInst?.musicCtrl.togglePlayback();
       }
     }
   }
 });
 
-document.getElementById("mini-player-toggle")?.addEventListener("click", musicCtrl.togglePlayback);
+document.getElementById("mini-player-toggle")?.addEventListener("click", () => {
+  innerInst?.musicCtrl.togglePlayback();
+});
 document.getElementById("mini-player-open-home")?.addEventListener("click", () => {
   if (stage === "open") navigateTo("home");
 });
-document.getElementById("mini-player-close")?.addEventListener("click", musicCtrl.dismissMiniPlayer);
+document.getElementById("mini-player-close")?.addEventListener("click", () => {
+  innerInst?.musicCtrl.dismissMiniPlayer();
+});
 
 applyLanguageUi(false);
 updateNavState();
-musicCtrl.syncMiniPlayerDom();
-
+schedulePrewarm();

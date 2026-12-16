@@ -1,6 +1,26 @@
 import { attachImageFallbacks, getWorkCoverSvg } from "./icons.js";
 import { esc, extractYouTubeId, isExternalUrl, normalizeTab, safeUrl } from "./utils.js";
 
+let supportsDisplayTransition;
+function canTransitionDisplay() {
+  if (supportsDisplayTransition !== undefined) return supportsDisplayTransition;
+  if (!window.CSS?.supports?.("transition-behavior", "allow-discrete") || !document.body) {
+    return false;
+  }
+  const probe = document.createElement("div");
+  probe.style.cssText = "transition: display 1s allow-discrete !important; display: block;";
+  document.body.appendChild(probe);
+  getComputedStyle(probe).display;
+  probe.style.display = "none";
+  supportsDisplayTransition = getComputedStyle(probe).display === "block";
+  probe.remove();
+  return supportsDisplayTransition;
+}
+
+function supportsTopLayerExit() {
+  return Boolean(window.CSS?.supports?.("overlay", "auto") && canTransitionDisplay());
+}
+
 /**
  * Quick-view modal controller for Peripherals and Works items.
  * Software cards are intentionally excluded from pop-up inspection.
@@ -13,6 +33,8 @@ export function createDialogController({
   uiStr,
   onNavigate,
 }) {
+  let closeSeq = 0;
+
   function renderWorkMedia(work) {
     if (work.videoUrl) {
       const ytId = extractYouTubeId(work.videoUrl);
@@ -101,18 +123,40 @@ export function createDialogController({
     dialogBody.querySelector("[data-dialog-tab]")?.addEventListener("click", (e) => {
       e.preventDefault();
       const targetTab = e.currentTarget.dataset.dialogTab;
-      itemDialog.close();
+      close();
       if (targetTab) onNavigate(targetTab);
     });
 
+    closeSeq++;
+    itemDialog.removeAttribute("data-closing");
     itemDialog.showModal();
   }
 
-  function close() {
-    if (itemDialog?.open) itemDialog.close();
+  async function close() {
+    if (!itemDialog?.open) return;
+    if (!supportsTopLayerExit()) {
+      if (itemDialog.hasAttribute("data-closing")) return;
+      itemDialog.setAttribute("data-closing", "");
+      const animations = itemDialog.getAnimations({ subtree: true });
+      if (animations.length > 0) {
+        await Promise.race([
+          Promise.allSettled(animations.map((a) => a.finished)),
+          new Promise((r) => setTimeout(r, 500)),
+        ]);
+      }
+      if (!itemDialog.hasAttribute("data-closing")) return;
+      itemDialog.removeAttribute("data-closing");
+    }
+    if (itemDialog.open) itemDialog.close();
   }
 
   dialogClose?.addEventListener("click", close);
+  itemDialog?.addEventListener("cancel", (e) => {
+    if (!supportsTopLayerExit()) {
+      e.preventDefault();
+      close();
+    }
+  });
   // Light-dismiss fallback for browsers without <dialog closedby="any"> support (Safari)
   if (itemDialog && !("closedBy" in HTMLDialogElement.prototype)) {
     const isOutside = (e) => {
@@ -124,13 +168,35 @@ export function createDialogController({
       pressedOutside = isOutside(e);
     });
     itemDialog.addEventListener("pointerup", (e) => {
-      if (pressedOutside && isOutside(e)) itemDialog.close();
+      if (pressedOutside && isOutside(e)) close();
       pressedOutside = false;
     });
   }
   itemDialog?.addEventListener("close", () => {
+    itemDialog.removeAttribute("data-closing");
     itemDialog.returnValue = "";
-    dialogBody?.replaceChildren();
+    dialogBody?.querySelectorAll("video").forEach((v) => v.pause());
+    if (!supportsTopLayerExit()) {
+      dialogBody?.replaceChildren();
+      return;
+    }
+    const seq = ++closeSeq;
+    requestAnimationFrame(() => {
+      if (seq !== closeSeq || itemDialog.open) return;
+      const animations = itemDialog.getAnimations({ subtree: true });
+      if (animations.length === 0) {
+        dialogBody?.replaceChildren();
+        return;
+      }
+      Promise.race([
+        Promise.allSettled(animations.map((a) => a.finished)),
+        new Promise((r) => setTimeout(r, 380)),
+      ]).then(() => {
+        if (seq === closeSeq && !itemDialog.open) {
+          dialogBody?.replaceChildren();
+        }
+      });
+    });
   });
 
   return {
