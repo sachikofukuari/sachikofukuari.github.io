@@ -24,7 +24,7 @@
     { "tag": "v1", "new_sqlite_classes": ["PulseHub"] }
   ],
   "vars": {
-    "ALLOWED_ORIGINS": "https://sachikofukuari.github.io,http://127.0.0.1:8780,http://localhost:8780",
+    "ALLOWED_ORIGINS": "https://ari.cmd.page,https://ari-portfolio.pages.dev,https://sachikofukuari.github.io,http://127.0.0.1:8780,http://localhost:8780",
     "STALE_MS": "20000"
   }
 }
